@@ -19,7 +19,7 @@
 
 ## What is SkyPilot?
 
-**SkyPilot** brings the **Skydive-style realtime desktop agent experience to Windows** — streaming your **live desktop video** and **live microphone audio** straight into a realtime multimodal model (such as **Gemini 4 Live** or **OpenAI Realtime**) over a persistent WebSocket, instead of slow screenshot-then-transcribe loops.
+**SkyPilot** brings the **Skydive-style realtime desktop agent experience to Windows**  streaming your **live desktop video** and **live microphone audio** straight into a realtime multimodal model (such as **Gemini 4 Live** or **OpenAI Realtime**) over a persistent WebSocket, instead of slow screenshot-then-transcribe loops.
 
 Talk naturally or type in the same live session, watch your real cursor glide smoothly across the screen, draw on-screen annotations, juggle multiple apps simultaneously with persistent task memory, and stay safe with an inline confirmation gate before sensitive actions.
 
@@ -194,35 +194,7 @@ OK
 
 ---
 
-## Project Structure
 
-```text
-SkyPilot/
-├── skypilot/
-│   ├── __init__.py          # Package version
-│   ├── __main__.py          # `python -m skypilot` entrypoint
-│   ├── app.py               # Floating glass HUD, realtime WebSocket loop, tool router
-│   ├── overlay.py           # Full-screen transparent click-through Windows overlay
-│   ├── windows_control.py   # Win32 EnumWindows, SetForegroundWindow, speed profiles
-│   ├── memory.py            # Persistent multi-task memory (tasks.json)
-│   └── safety.py            # Sensitive action classifier, command normalization, scaling
-├── tests/
-│   └── test_skypilot.py     # Automated unit test suite
-├── assets/
-│   ├── skypilot-demo.gif    # Animated working demo
-│   ├── overlay-demo.png     # Transparent overlay screenshot
-│   ├── hud-tasks.png        # Multi-task memory drawer screenshot
-│   └── hud-safety.png       # Sensitive action confirmation screenshot
-├── config.example.ps1       # Safe config template (copy -> model-config.ps1)
-├── config.example.toml      # Example Freefall config
-├── setup.ps1                # One-command Windows installer
-├── skypilot.ps1             # Launcher (`start`, `test`, `check`, `live`)
-├── pyproject.toml
-├── requirements.txt
-└── LICENSE
-```
-
----
 
 ## Security & Privacy
 
