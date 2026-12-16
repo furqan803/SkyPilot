@@ -1,0 +1,1037 @@
+"""SkyPilot main realtime application — floating HUD, live audio/video WebSocket loop, and tool router."""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+from ctypes import wintypes
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+import tkinter as tk
+import traceback
+from typing import Any
+
+import sounddevice as sd
+
+from freefall.act.executor import Executor
+from freefall.act.windows import (
+    INPUT,
+    KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE,
+    MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_WHEEL,
+    WHEEL_DELTA,
+    WindowsBackend,
+    _key_input,
+    _mouse_input,
+)
+from freefall.capture.backends import MSSBackend
+from freefall.capture.capturer import Capturer
+from freefall.capture.displays import list_displays
+from freefall.capture.gate import ChangeGate
+from freefall.capture.ring import FrameRing
+from freefall.clock import SessionClock
+from freefall.commands import Rejected, parse_line
+from freefall.config import load_config
+from freefall.live import make_backend
+from freefall.live.agent import REF, REF_VERBS, _VERB, voiced
+from freefall.live.resolve import Found, ProviderGrounder, Resolver
+from freefall.types import Frame, ToolSpec
+
+from .memory import TaskMemory
+from .overlay import ScreenOverlay
+from .safety import detect_sensitive_action, frame_to_screen, normalize_command_line
+from .windows_control import SPEED_PROFILES, WIN_APP_ALIASES, enum_visible_windows, focus_hwnd, get_cursor_pos
+
+MIC_RATE = 16000
+MIC_BLOCK = 1600  # 100 ms chunks
+SPK_RATE = 24000
+
+MOD_CONTROL = 0x0002
+MOD_NOREPEAT = 0x4000
+VK_SPACE = 0x20
+WM_HOTKEY = 0x0312
+HOTKEY_ID = 1
+
+DATA_DIR = os.environ.get("SKYPILOT_DATA_DIR") or os.path.join(os.path.expanduser("~"), ".config", "freefall")
+LOG_PATH = os.path.join(DATA_DIR, "skydive.log")
+TASKS_PATH = os.path.join(DATA_DIR, "tasks.json")
+
+SKYPILOT_TOOLS = [
+    ToolSpec(
+        "act",
+        'Run Windows desktop actions in order: click @"target", double @"target", right @"target", '
+        'drag @"from" @"to" (or drag X1 Y1 X2 Y2), scroll @"area" 0 -6 (negative DY=scroll DOWN, positive DY=scroll UP), '
+        'scroll down 6, scroll up 6, type "text", press KEY (e.g. enter, ctrl+a, ctrl+l, ctrl+t, alt+tab), '
+        'open "App or URL", wait 300. Always prefix UI descriptions with @ like @"Search box".',
+        {
+            "type": "object",
+            "properties": {
+                "lines": {"type": "array", "items": {"type": "string"}, "description": "One command per item."}
+            },
+            "required": ["lines"],
+        },
+    ),
+    ToolSpec(
+        "find",
+        "Locate a visible UI element by description. Returns a ref (t1, t2...) and coordinates.",
+        {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
+    ),
+    ToolSpec(
+        "list_windows",
+        "List all currently open Windows desktop apps/windows so you can switch between them accurately.",
+        {"type": "object", "properties": {}},
+    ),
+    ToolSpec(
+        "switch_window",
+        'Instantly bring an already-open window to the front by app or title substring (e.g. "CapCut", "Chrome", "YouTube", "Paint", "PowerPoint"). Also returns saved task notes for that app.',
+        {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    ),
+    ToolSpec(
+        "task",
+        "Multi-task memory manager. Track multiple concurrent tasks across apps (e.g. CapCut video editing in background while browsing YouTube in Chrome). "
+        "Always save/update progress BEFORE switching apps, and check saved tasks when returning to an app so you continue right where you left off.",
+        {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["start", "update", "switch", "list", "done", "clear"]},
+                "app": {"type": "string", "description": "App name, e.g. CapCut, Chrome, PowerPoint"},
+                "title": {"type": "string", "description": "Short task name"},
+                "step": {"type": "string", "description": "Current step or progress to remember when resuming later"},
+                "status": {"type": "string", "enum": ["active", "background", "paused", "done"]},
+            },
+            "required": ["op"],
+        },
+    ),
+    ToolSpec(
+        "confirm",
+        "Ask the user for explicit approval on the floating confirmation card BEFORE doing any sensitive action (payments, purchases, deleting files, sending emails/messages, entering passwords/logins, closing unsaved work).",
+        {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "Plain-English description of the sensitive action"},
+            },
+            "required": ["action"],
+        },
+    ),
+    ToolSpec(
+        "say",
+        "Show a short message or answer card on screen.",
+        {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    ),
+    ToolSpec(
+        "draw",
+        'Draw visual annotations on the transparent screen overlay: circle @"target" 36, arrow 100 100 @"target", '
+        'step 1 @"target" "Click here", label @"target" "Note", answer "text", clear.',
+        {
+            "type": "object",
+            "properties": {
+                "lines": {"type": "array", "items": {"type": "string"}, "description": "One draw command per item."}
+            },
+            "required": ["lines"],
+        },
+    ),
+]
+
+
+def build_system_prompt(app_name: str, tasks_summary: str) -> str:
+    return f"""You are {app_name}, an ultra-fast realtime voice, screen, and multi-task desktop copilot on the user's Windows PC. You hear the user live and watch their desktop continuously (~1 fps; newest frame is current).
+
+Core rules:
+1. Act immediately as soon as intent is clear. Keep spoken replies concise (1 short sentence) and never read out raw coordinates.
+2. ALWAYS use `@"element description"` (with the `@` sign) for click/double/right/scroll targets, e.g. `click @"Search bar"`.
+3. SCROLLING on Windows:
+   - Negative DY scrolls DOWN: `scroll @"main page" 0 -6` (or shorthand `scroll down 6`)
+   - Positive DY scrolls UP: `scroll @"main page" 0 6` (or shorthand `scroll up 6`)
+   - Target the center scrollable content area, NOT the taskbar or side margin.
+4. DRAWING & SHAPES (Paint, PowerPoint, Figma, timelines):
+   - Use `drag X1 Y1 X2 Y2` (in 1280x720 frame pixels) or `drag @"start" @"end"`.
+5. MULTI-TASKING & WINDOW SWITCHING:
+   - Use `list_windows`, `switch_window(query)`, and `task(op, app, title, step, status)`.
+   - Save/update task progress BEFORE switching to another app.
+   - When returning to an app ("go back to CapCut"), ALWAYS call `switch_window("CapCut")` and continue right where you left off.
+6. SAFETY & SENSITIVE ACTIONS:
+   - Before any payment, purchase, checkout, deleting files, sending messages/emails, submitting forms, logins/passwords, or closing unsaved work, ALWAYS call `confirm(action="...")` first and wait for user approval.
+
+Currently saved tasks:
+{tasks_summary}
+"""
+
+
+def _log(msg: str) -> None:
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
+
+
+def _send_inputs(inputs: list[INPUT]) -> None:
+    if not inputs:
+        return
+    arr = (INPUT * len(inputs))(*inputs)
+    ctypes.windll.user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+
+
+class SkyPilotApp:
+    def __init__(self, app_name: str, live_spec: str, grounder_spec: str, mouse_speed: str, safe_confirm: bool):
+        self.app_name = app_name
+        self.live_spec = live_spec
+        self.grounder_spec = grounder_spec
+        self.speed_mode = mouse_speed if mouse_speed in SPEED_PROFILES else "normal"
+        self.safe_confirm = safe_confirm
+
+        self.cfg = load_config()
+        self.clock = SessionClock()
+        self.memory = TaskMemory(TASKS_PATH)
+
+        displays = list_displays()
+        self.display = next((d for d in displays if d.is_main), displays[0])
+        self.ring = FrameRing(size=8)
+        self.capturer = Capturer(
+            MSSBackend(),
+            self.display,
+            self.clock,
+            self.ring,
+            fps=2.0,
+            max_edge=1280,
+            jpeg_quality=68,
+            gate=ChangeGate(threshold=1.5, heartbeat_s=2.0),
+        )
+        self.win_backend = WindowsBackend()
+        self.executor = Executor(self.win_backend, self.clock, live=True)
+
+        grounder = ProviderGrounder(grounder_spec, self.cfg) if grounder_spec else None
+        self.resolver = Resolver(None, grounder, self._latest_frame)
+        self.refs: dict[str, Found] = {}
+
+        self.mic_on = True
+        self.speaker_on = True
+        self._shutdown = threading.Event()
+        self._cancel_act = threading.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._backend = None
+        self._audio_out_q: queue.Queue[bytes] = queue.Queue(maxsize=220)
+        self._last_voice_t = 0.0
+        self._last_tool_t = 0.0
+        self._hotkey_tid: int | None = None
+        self._drag_x = 0
+        self._drag_y = 0
+        self._pulse_phase = 0
+        self._dot_base_color = "#eab308"
+        self._confirm_fut: asyncio.Future[bool] | None = None
+
+        # --- Build Floating Glass HUD ---
+        self.root = tk.Tk()
+        self.root.title(self.app_name)
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.attributes("-alpha", 0.95)
+        self.root.configure(bg="#0b0f19")
+
+        self.overlay = ScreenOverlay(self.root)
+
+        self.border = tk.Frame(self.root, bg="#38bdf8", padx=1, pady=1)
+        self.border.pack(fill="both", expand=True)
+
+        self.pill = tk.Frame(self.border, bg="#0b0f19", padx=14, pady=9)
+        self.pill.pack(fill="both", expand=True)
+
+        row = tk.Frame(self.pill, bg="#0b0f19")
+        row.pack(fill="x")
+
+        self.dot = tk.Canvas(row, width=16, height=16, bg="#0b0f19", highlightthickness=0)
+        self.halo_id = self.dot.create_oval(1, 1, 15, 15, outline="#1e3a5f", width=2)
+        self.dot_id = self.dot.create_oval(4, 4, 12, 12, fill="#eab308", outline="")
+        self.dot.pack(side="left", padx=(0, 8))
+
+        self.brand_lbl = tk.Label(row, text=self.app_name, fg="#38bdf8", bg="#0b0f19", font=("Segoe UI", 10, "bold"))
+        self.brand_lbl.pack(side="left", padx=(0, 10))
+
+        self.status_var = tk.StringVar(value="Connecting realtime stream...")
+        self.status_lbl = tk.Label(
+            row, textvariable=self.status_var, fg="#f1f5f9", bg="#0b0f19",
+            font=("Segoe UI", 10), anchor="w", width=36
+        )
+        self.status_lbl.pack(side="left", fill="x", expand=True)
+
+        btn_cfg = dict(relief="flat", font=("Segoe UI", 8, "bold"), padx=9, pady=4, cursor="hand2")
+        self.mic_btn = tk.Button(row, text="Mic ON", command=self.toggle_mic, bg="#16a34a", fg="#ffffff", **btn_cfg)
+        self.mic_btn.pack(side="left", padx=(8, 4))
+
+        self.spk_btn = tk.Button(row, text="Voice ON", command=self.toggle_speaker, bg="#2563eb", fg="#ffffff", **btn_cfg)
+        self.spk_btn.pack(side="left", padx=(0, 4))
+
+        self.spd_btn = tk.Button(
+            row, text=f"Speed: {self.speed_mode.title()}", command=self.cycle_speed,
+            bg="#1e293b", fg="#cbd5e1", **btn_cfg
+        )
+        self.spd_btn.pack(side="left", padx=(0, 4))
+
+        self.tasks_btn = tk.Button(
+            row, text=f"Tasks ({len(self.memory.active_list())})", command=self.toggle_tasks_drawer,
+            bg="#1e293b", fg="#38bdf8", **btn_cfg
+        )
+        self.tasks_btn.pack(side="left", padx=(0, 4))
+
+        self.type_btn = tk.Button(row, text="Type", command=self.toggle_text_box, bg="#1e293b", fg="#e2e8f0", **btn_cfg)
+        self.type_btn.pack(side="left", padx=(0, 4))
+
+        self.stop_btn = tk.Button(row, text="Stop", command=self.emergency_stop, bg="#991b1b", fg="#fecaca", **btn_cfg)
+        self.stop_btn.pack(side="left", padx=(0, 4))
+
+        tk.Button(
+            row, text="×", command=self.quit_app, bg="#0b0f19", fg="#94a3b8",
+            activebackground="#7f1d1d", activeforeground="#ffffff", relief="flat",
+            font=("Segoe UI", 12, "bold"), padx=6, pady=0, cursor="hand2"
+        ).pack(side="left")
+
+        self.sub_var = tk.StringVar(value=f"Live: {live_spec}  •  Ctrl+Space toggles Mic  •  Stop clears actions")
+        self.sub_lbl = tk.Label(self.pill, textvariable=self.sub_var, fg="#94a3b8", bg="#0b0f19", font=("Segoe UI", 8), anchor="w")
+        self.sub_lbl.pack(fill="x", pady=(5, 0))
+
+        self.confirm_frame = tk.Frame(self.pill, bg="#451a03", padx=10, pady=8)
+        self.confirm_var = tk.StringVar(value="")
+        tk.Label(
+            self.confirm_frame, textvariable=self.confirm_var, fg="#fef3c7", bg="#451a03",
+            font=("Segoe UI", 9, "bold"), anchor="w", wraplength=540, justify="left"
+        ).pack(side="left", fill="x", expand=True)
+        tk.Button(
+            self.confirm_frame, text="Allow", command=lambda: self._resolve_confirm(True),
+            bg="#16a34a", fg="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=3, cursor="hand2"
+        ).pack(side="left", padx=(8, 4))
+        tk.Button(
+            self.confirm_frame, text="Deny", command=lambda: self._resolve_confirm(False),
+            bg="#dc2626", fg="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=3, cursor="hand2"
+        ).pack(side="left")
+
+        self.tasks_frame = tk.Frame(self.pill, bg="#111827", padx=10, pady=8)
+        self.tasks_visible = False
+
+        self.input_row = tk.Frame(self.pill, bg="#0b0f19")
+        self.entry = tk.Entry(
+            self.input_row, bg="#1e293b", fg="#f8fafc", insertbackground="#f8fafc",
+            relief="flat", font=("Segoe UI", 10)
+        )
+        self.entry.pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 6))
+        self.entry.bind("<Return>", lambda _e: self.submit_typed())
+        tk.Button(
+            self.input_row, text="Send", command=self.submit_typed,
+            bg="#2563eb", fg="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=4, cursor="hand2"
+        ).pack(side="left")
+        self._input_visible = False
+
+        for w in (self.pill, row, self.brand_lbl, self.status_lbl, self.sub_lbl, self.dot):
+            w.bind("<ButtonPress-1>", self._start_drag)
+            w.bind("<B1-Motion>", self._do_drag)
+
+        self.root.update_idletasks()
+        sw = self.root.winfo_screenwidth()
+        w = self.root.winfo_reqwidth()
+        self.root.geometry(f"+{max(20, (sw - w) // 2)}+12")
+
+        self._animate_pulse()
+        self.capturer.start()
+        threading.Thread(target=self._hotkey_loop, daemon=True).start()
+        threading.Thread(target=self._speaker_loop, daemon=True).start()
+        threading.Thread(target=self._async_main_thread, daemon=True).start()
+
+    def _animate_pulse(self) -> None:
+        if self._shutdown.is_set():
+            return
+        self._pulse_phase = (self._pulse_phase + 1) % 2
+        halo = self._dot_base_color if self._pulse_phase == 0 else "#1e293b"
+        try:
+            self.dot.itemconfig(self.halo_id, outline=halo)
+        except Exception:
+            pass
+        self.root.after(650, self._animate_pulse)
+
+    def _latest_frame(self) -> Frame | None:
+        frames = self.ring.latest(1)
+        return frames[-1] if frames else None
+
+    def _to_screen(self, x: int, y: int) -> tuple[int, int]:
+        frame = self._latest_frame()
+        if not frame:
+            return x, y
+        return frame_to_screen(x, y, frame.width, frame.height, self.root.winfo_screenwidth(), self.root.winfo_screenheight())
+
+    def _start_drag(self, event: tk.Event) -> None:
+        self._drag_x = event.x_root - self.root.winfo_x()
+        self._drag_y = event.y_root - self.root.winfo_y()
+
+    def _do_drag(self, event: tk.Event) -> None:
+        self.root.geometry(f"+{event.x_root - self._drag_x}+{event.y_root - self._drag_y}")
+
+    def _ui(self, fn) -> None:
+        if not self._shutdown.is_set():
+            try:
+                self.root.after(0, fn)
+            except Exception:
+                pass
+
+    def _set_status(self, title: str, sub: str | None = None, color: str | None = None) -> None:
+        def apply():
+            self.status_var.set(title)
+            if sub is not None:
+                self.sub_var.set(sub)
+            if color is not None:
+                self._dot_base_color = color
+                self.dot.itemconfig(self.dot_id, fill=color)
+                self.border.configure(bg=color if color in ("#ef4444", "#f59e0b", "#38bdf8", "#22c55e") else "#38bdf8")
+        self._ui(apply)
+
+    def _refresh_tasks_ui(self) -> None:
+        def apply():
+            act = self.memory.active_list()
+            self.tasks_btn.config(text=f"Tasks ({len(act)})")
+            if self.tasks_visible:
+                self._populate_tasks_drawer()
+        self._ui(apply)
+
+    def _populate_tasks_drawer(self) -> None:
+        for child in self.tasks_frame.winfo_children():
+            child.destroy()
+        hdr = tk.Frame(self.tasks_frame, bg="#111827")
+        hdr.pack(fill="x", pady=(0, 4))
+        tk.Label(hdr, text="Active Multi-Task Memory", fg="#38bdf8", bg="#111827", font=("Segoe UI", 9, "bold")).pack(side="left")
+        tk.Button(
+            hdr, text="Clear All", command=self._clear_tasks, bg="#1f2937", fg="#94a3b8",
+            relief="flat", font=("Segoe UI", 8), padx=6, pady=1, cursor="hand2"
+        ).pack(side="right")
+
+        act = self.memory.active_list()
+        if not act:
+            tk.Label(
+                self.tasks_frame, text="No active tasks yet. Talk to start juggling tasks across apps!",
+                fg="#94a3b8", bg="#111827", font=("Segoe UI", 8), anchor="w"
+            ).pack(fill="x")
+            return
+        for t in reversed(act[-6:]):
+            r = tk.Frame(self.tasks_frame, bg="#1e293b", padx=8, pady=4)
+            r.pack(fill="x", pady=2)
+            badge_col = "#22c55e" if t["status"] == "active" else "#f59e0b"
+            tk.Label(r, text=f"[{t['status'].upper()}] {t['app']}", fg=badge_col, bg="#1e293b", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 8))
+            tk.Label(r, text=f"{t['title']}  —  {t['step'][:45]}", fg="#e2e8f0", bg="#1e293b", font=("Segoe UI", 8), anchor="w").pack(side="left", fill="x", expand=True)
+            app_q = t["app"]
+            tk.Button(
+                r, text="Switch", command=lambda q=app_q: self._focus_app_from_ui(q),
+                bg="#2563eb", fg="#ffffff", relief="flat", font=("Segoe UI", 8), padx=7, pady=1, cursor="hand2"
+            ).pack(side="right")
+
+    def _clear_tasks(self) -> None:
+        self.memory.clear_all()
+        self._refresh_tasks_ui()
+
+    def _focus_app_from_ui(self, app_q: str) -> None:
+        wins = enum_visible_windows({self.app_name, "SkyPilot Overlay"})
+        q = app_q.lower()
+        for hwnd, title in wins:
+            if q in title.lower():
+                focus_hwnd(hwnd)
+                self.memory.switch_to(app_q)
+                self._refresh_tasks_ui()
+                self._set_status(f"Switched to {app_q}", f"Focused: {title[:55]}", "#38bdf8")
+                return
+
+    def toggle_tasks_drawer(self) -> None:
+        if self.tasks_visible:
+            self.tasks_frame.pack_forget()
+            self.tasks_visible = False
+        else:
+            self._populate_tasks_drawer()
+            self.tasks_frame.pack(fill="x", pady=(8, 0))
+            self.tasks_visible = True
+
+    def cycle_speed(self) -> None:
+        order = ["fast", "normal", "slow"]
+        self.speed_mode = order[(order.index(self.speed_mode) + 1) % len(order)]
+        self.spd_btn.config(text=f"Speed: {self.speed_mode.title()}")
+
+    def toggle_mic(self) -> None:
+        self.mic_on = not self.mic_on
+        if self.mic_on:
+            self.mic_btn.config(text="Mic ON", bg="#16a34a")
+            self._set_status("Watching & Listening...", color="#22c55e")
+        else:
+            self.mic_btn.config(text="Mic OFF", bg="#475569")
+            self._set_status("Mic Muted  •  Ctrl+Space or Type", color="#64748b")
+
+    def toggle_speaker(self) -> None:
+        self.speaker_on = not self.speaker_on
+        if self.speaker_on:
+            self.spk_btn.config(text="Voice ON", bg="#2563eb")
+        else:
+            self.spk_btn.config(text="Voice OFF", bg="#475569")
+            while not self._audio_out_q.empty():
+                try:
+                    self._audio_out_q.get_nowait()
+                except queue.Empty:
+                    break
+
+    def toggle_text_box(self) -> None:
+        if self._input_visible:
+            self.input_row.pack_forget()
+            self._input_visible = False
+        else:
+            self.input_row.pack(fill="x", pady=(8, 0))
+            self._input_visible = True
+            self.entry.focus_force()
+
+    def submit_typed(self) -> None:
+        text = self.entry.get().strip()
+        if not text:
+            return
+        self.entry.delete(0, tk.END)
+        self.input_row.pack_forget()
+        self._input_visible = False
+        if self._loop and self._backend:
+            self._set_status(f'You: "{text[:42]}"', "Sent into live session...", "#38bdf8")
+            asyncio.run_coroutine_threadsafe(self._backend.send_text(text), self._loop)
+
+    def emergency_stop(self) -> None:
+        self._cancel_act.set()
+        self._resolve_confirm(False)
+        try:
+            self.executor.release_all()
+        except Exception:
+            pass
+        self._ui(self.overlay.clear)
+        self._set_status("Stopped", "Cleared actions & drawings  •  Ready", "#eab308")
+
+    def _resolve_confirm(self, approved: bool) -> None:
+        self._ui(self.confirm_frame.pack_forget)
+        fut = self._confirm_fut
+        self._confirm_fut = None
+        if fut and self._loop and not fut.done():
+            self._loop.call_soon_threadsafe(fut.set_result, approved)
+
+    async def _ask_confirmation(self, desc: str) -> bool:
+        if not self.safe_confirm:
+            return True
+        loop = asyncio.get_running_loop()
+        self._confirm_fut = loop.create_future()
+
+        def show():
+            self.confirm_var.set(f"⚠ Sensitive action — {desc}   Allow?")
+            self.confirm_frame.pack(fill="x", pady=(8, 0))
+
+        self._set_status("Waiting for your confirmation...", desc[:70], "#f59e0b")
+        self._ui(show)
+        try:
+            approved = await asyncio.wait_for(self._confirm_fut, timeout=45.0)
+        except asyncio.TimeoutError:
+            approved = False
+            self._resolve_confirm(False)
+        return bool(approved)
+
+    async def _smooth_move_screen(self, tx: int, ty: int) -> None:
+        prof = SPEED_PROFILES[self.speed_mode]
+        steps = int(prof["move_steps"])
+        dt = float(prof["move_dt"])
+        sx, sy = get_cursor_pos()
+        user32 = ctypes.windll.user32
+        for i in range(1, steps + 1):
+            if self._cancel_act.is_set():
+                return
+            t = i / steps
+            eased = 1.0 - (1.0 - t) * (1.0 - t)
+            cx = int(round(sx + (tx - sx) * eased))
+            cy = int(round(sy + (ty - sy) * eased))
+            user32.SetCursorPos(cx, cy)
+            await asyncio.sleep(dt)
+
+    async def _realtime_type(self, text: str) -> None:
+        dt = float(SPEED_PROFILES[self.speed_mode]["type_dt"])
+        shown = ""
+        for ch in text:
+            if self._cancel_act.is_set():
+                return
+            shown += ch
+            if len(shown) % 3 == 0 or len(shown) == len(text):
+                self._set_status(f'Typing: "{shown[-36:]}"', "Realtime keyboard input", "#38bdf8")
+            units = ch.encode("utf-16-le")
+            inputs = []
+            for i in range(0, len(units), 2):
+                code_unit = units[i] | (units[i + 1] << 8)
+                inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
+                inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+            _send_inputs(inputs)
+            await asyncio.sleep(dt)
+
+    async def _smooth_scroll(self, sx: int, sy: int, dx: int, dy: int) -> None:
+        await self._smooth_move_screen(sx, sy)
+        await asyncio.sleep(0.03)
+        direction = "down" if dy < 0 else ("up" if dy > 0 else ("right" if dx < 0 else "left"))
+        self._set_status(f"Scrolling {direction}...", f"At ({sx}, {sy})", "#38bdf8")
+        self._ui(lambda: self.overlay.flash_click(sx, sy, f"scroll {direction}"))
+
+        if dy != 0:
+            ticks = min(24, max(1, abs(dy)))
+            step = WHEEL_DELTA if dy > 0 else -WHEEL_DELTA
+            for _ in range(ticks):
+                if self._cancel_act.is_set():
+                    return
+                _send_inputs([_mouse_input(MOUSEEVENTF_WHEEL, data=step)])
+                await asyncio.sleep(0.015)
+        if dx != 0:
+            ticks = min(20, max(1, abs(dx)))
+            step = -WHEEL_DELTA if dx > 0 else WHEEL_DELTA
+            for _ in range(ticks):
+                if self._cancel_act.is_set():
+                    return
+                _send_inputs([_mouse_input(MOUSEEVENTF_HWHEEL, data=step)])
+                await asyncio.sleep(0.015)
+
+    async def _smooth_drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        await self._smooth_move_screen(x1, y1)
+        self._ui(lambda: self.overlay.flash_click(x1, y1, "drag"))
+        await asyncio.sleep(0.03)
+        _send_inputs([_mouse_input(MOUSEEVENTF_LEFTDOWN)])
+        await asyncio.sleep(0.03)
+        await self._smooth_move_screen(x2, y2)
+        await asyncio.sleep(0.03)
+        _send_inputs([_mouse_input(MOUSEEVENTF_LEFTUP)])
+        self._ui(lambda: self.overlay.flash_click(x2, y2, "drop"))
+
+    def _hotkey_loop(self) -> None:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        self._hotkey_tid = kernel32.GetCurrentThreadId()
+        if not user32.RegisterHotKey(None, HOTKEY_ID, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE):
+            return
+        msg = wintypes.MSG()
+        try:
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
+                    self._ui(self.toggle_mic)
+        finally:
+            user32.UnregisterHotKey(None, HOTKEY_ID)
+
+    def _speaker_loop(self) -> None:
+        try:
+            with sd.RawOutputStream(samplerate=SPK_RATE, channels=1, dtype="int16") as out:
+                while not self._shutdown.is_set():
+                    try:
+                        chunk = self._audio_out_q.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                    if self.speaker_on and chunk:
+                        out.write(chunk)
+        except Exception:
+            pass
+
+    def _async_main_thread(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        try:
+            self._loop.run_until_complete(self._live_session_loop())
+        finally:
+            self._loop.close()
+
+    async def _resolve_line(self, line: str) -> tuple[str | None, str | None, str]:
+        frame = self._latest_frame()
+        fw = frame.width if frame else 1280
+        fh = frame.height if frame else 720
+        norm = normalize_command_line(line, fw, fh)
+        m_verb = _VERB.match(norm)
+        verb = m_verb.group(1).lower() if m_verb else ""
+        label = ""
+        if "@" not in norm or verb not in (REF_VERBS | {"right"}):
+            return norm, None, label
+
+        out = norm
+        for match in list(REF.finditer(norm)):
+            ref_id = match.group(3)
+            if ref_id:
+                found = self.refs.get(ref_id)
+                label = found.label if found else ref_id
+            else:
+                target = (match.group(1) or match.group(2) or "").strip()
+                label = target
+                found = await self.resolver.find(target)
+            if not found:
+                return None, f"could not locate {match.group(0)}", label
+            out = out.replace(match.group(0), f"{found.x} {found.y}", 1)
+        return out, None, label
+
+    async def _open_or_focus_windows(self, target: str) -> tuple[bool, str]:
+        t = target.strip()
+        key = t.lower()
+        if t.startswith(("http://", "https://", "ms-settings:")):
+            os.startfile(t)  # type: ignore[attr-defined]
+            return True, f"opened {t}"
+
+        wins = enum_visible_windows({self.app_name, "SkyPilot Overlay"})
+        for hwnd, title in wins:
+            if key in title.lower():
+                focus_hwnd(hwnd)
+                return True, f"focused existing window: {title}"
+
+        launch = WIN_APP_ALIASES.get(key, t)
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                ["cmd", "/c", "start", "", launch],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode == 0:
+                return True, f"launched {launch}"
+        except Exception as exc:
+            _log(f"open_or_focus_windows({t!r}) direct failed: {exc}")
+
+        frame = self._latest_frame()
+        for seq in ("press win", "wait 400", f'type "{t}"', "wait 300", "press enter"):
+            p = parse_line(seq)
+            if p and not isinstance(p, Rejected):
+                await self.executor.execute(p, frame)
+        return True, f"launched via Start menu: {t}"
+
+    async def _handle_act(self, lines: list[str]) -> dict[str, Any]:
+        self._cancel_act.clear()
+        results: list[str] = []
+        frame = self._latest_frame()
+        _log(f"ACT lines={lines!r}")
+
+        for raw in lines:
+            if self._cancel_act.is_set():
+                results.append(f"{raw} (stopped)")
+                break
+
+            sens = detect_sensitive_action(raw)
+            if sens:
+                if not await self._ask_confirmation(sens):
+                    results.append(f"{raw} (denied by user)")
+                    break
+
+            resolved, err, label = await self._resolve_line(raw)
+            if err or not resolved:
+                results.append(f"{raw} (error: {err})")
+                break
+
+            if resolved.lower().startswith("right "):
+                parts = resolved.split()
+                if len(parts) == 3:
+                    resolved = f"click {parts[1]} {parts[2]} right"
+
+            parsed = parse_line(resolved)
+            if parsed is None:
+                results.append(f"{raw} (error: unrecognized syntax)")
+                break
+            if isinstance(parsed, Rejected):
+                results.append(f"{raw} (rejected: {parsed.reason})")
+                break
+
+            verb = parsed.verb
+            if verb == "open":
+                app_name = str(parsed.args.get("text") or parsed.args.get("app") or "").strip()
+                self._set_status(f"Opening {app_name}...", "Focusing or launching app", "#38bdf8")
+                ok, note = await self._open_or_focus_windows(app_name)
+                results.append(f"{resolved} ({'ok: ' + note if ok else 'error: ' + note})")
+                await asyncio.sleep(0.35)
+                frame = self._latest_frame()
+                continue
+
+            if verb == "type":
+                await self._realtime_type(str(parsed.args.get("text") or ""))
+                results.append(f"{resolved} (ok)")
+                frame = self._latest_frame()
+                continue
+
+            if verb == "scroll":
+                sx, sy = self._to_screen(int(parsed.args["x"]), int(parsed.args["y"]))
+                await self._smooth_scroll(sx, sy, int(parsed.args.get("dx", 0)), int(parsed.args.get("dy", 0)))
+                results.append(f"{resolved} (ok)")
+                frame = self._latest_frame()
+                continue
+
+            if verb == "drag":
+                sx1, sy1 = self._to_screen(int(parsed.args["x1"]), int(parsed.args["y1"]))
+                sx2, sy2 = self._to_screen(int(parsed.args["x2"]), int(parsed.args["y2"]))
+                self._set_status("Dragging...", f"({sx1},{sy1}) → ({sx2},{sy2})", "#38bdf8")
+                await self._smooth_drag(sx1, sy1, sx2, sy2)
+                results.append(f"{resolved} (ok)")
+                frame = self._latest_frame()
+                continue
+
+            if verb in ("click", "double", "move"):
+                sx, sy = self._to_screen(int(parsed.args["x"]), int(parsed.args["y"]))
+                self._set_status(f"{verb.title()} {label or f'({sx},{sy})'}", f"→ {resolved}", "#38bdf8")
+                await self._smooth_move_screen(sx, sy)
+                if verb in ("click", "double"):
+                    self._ui(lambda x=sx, y=sy, lb=label: self.overlay.flash_click(x, y, lb))
+                    res = await self.executor.execute(parsed, frame)
+                    if res.error:
+                        results.append(f"{resolved} (error: {res.error})")
+                        break
+                results.append(f"{resolved} (ok)")
+                frame = self._latest_frame()
+                continue
+
+            self._set_status("Acting...", f"→ {resolved}", "#38bdf8")
+            res = await self.executor.execute(parsed, frame)
+            if res.error:
+                results.append(f"{resolved} (error: {res.error})")
+                break
+            results.append(f"{resolved} (ok)")
+            frame = self._latest_frame()
+
+        _log(f"ACT results={results!r}")
+        return {"results": results}
+
+    async def _handle_draw(self, lines: list[str]) -> dict[str, Any]:
+        for raw in lines:
+            s = raw.strip()
+            if s.lower() == "clear":
+                self._ui(self.overlay.clear)
+                continue
+            m_ans = re.match(r'^answer\s+"(.+)"$', s, re.IGNORECASE)
+            if m_ans:
+                self._ui(lambda t=m_ans.group(1): self.overlay.draw_answer(t))
+                continue
+            resolved = s
+            for match in list(REF.finditer(s)):
+                ref_id = match.group(3)
+                found = self.refs.get(ref_id) if ref_id else await self.resolver.find((match.group(1) or match.group(2) or "").strip())
+                if found:
+                    sx, sy = self._to_screen(found.x, found.y)
+                    resolved = resolved.replace(match.group(0), f"{sx} {sy}", 1)
+            m_cir = re.match(r"^circle\s+(\d+)\s+(\d+)(?:\s+(\d+))?", resolved, re.IGNORECASE)
+            if m_cir:
+                x, y, r = int(m_cir.group(1)), int(m_cir.group(2)), int(m_cir.group(3) or 36)
+                self._ui(lambda x=x, y=y, r=r: self.overlay.draw_circle(x, y, r))
+                continue
+            m_arr = re.match(r"^arrow\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", resolved, re.IGNORECASE)
+            if m_arr:
+                x1, y1, x2, y2 = map(int, m_arr.groups())
+                self._ui(lambda a=x1, b=y1, c=x2, d=y2: self.overlay.draw_arrow(a, b, c, d))
+                continue
+            m_lbl = re.match(r'^label\s+(\d+)\s+(\d+)\s+"(.+)"', resolved, re.IGNORECASE)
+            if m_lbl:
+                x, y, txt = int(m_lbl.group(1)), int(m_lbl.group(2)), m_lbl.group(3)
+                self._ui(lambda x=x, y=y, t=txt: self.overlay.draw_label(x, y, t))
+                continue
+            m_step = re.match(r'^step\s+(\S+)\s+(\d+)\s+(\d+)\s+"(.+)"', resolved, re.IGNORECASE)
+            if m_step:
+                num, x, y, txt = m_step.group(1), int(m_step.group(2)), int(m_step.group(3)), m_step.group(4)
+                self._ui(lambda x=x, y=y, t=txt, n=num: self.overlay.draw_label(x, y, t, badge=f"#{n}"))
+        return {"ok": True}
+
+    async def _handle_tool(self, ev) -> None:
+        self._last_tool_t = time.monotonic()
+        name = ev.name
+        args = ev.args or {}
+        try:
+            if name == "act":
+                result = await self._handle_act(list(args.get("lines") or []))
+            elif name == "find":
+                target = str(args.get("target") or "")
+                found = await self.resolver.find(target)
+                if found:
+                    ref_id = f"t{len(self.refs) + 1}"
+                    self.refs[ref_id] = found
+                    result = {"found": True, "ref": ref_id, "x": found.x, "y": found.y, "label": found.label}
+                else:
+                    result = {"found": False}
+            elif name == "list_windows":
+                wins = enum_visible_windows({self.app_name, "SkyPilot Overlay"})
+                result = {"windows": [title for _h, title in wins[:25]], "tasks": self.memory.active_list()}
+            elif name == "switch_window":
+                q = str(args.get("query") or "").strip()
+                wins = enum_visible_windows({self.app_name, "SkyPilot Overlay"})
+                matched = next(((h, t) for h, t in wins if q.lower() in t.lower()), None)
+                if matched:
+                    focus_hwnd(matched[0])
+                    saved = self.memory.switch_to(q)
+                    self._refresh_tasks_ui()
+                    self._set_status(f"Switched to {q}", matched[1][:65], "#38bdf8")
+                    result = {"switched": True, "window": matched[1], "saved_task": saved}
+                else:
+                    result = {"switched": False, "open_windows": [t for _h, t in wins[:15]]}
+            elif name == "task":
+                op = str(args.get("op") or "list")
+                app = str(args.get("app") or "")
+                title = str(args.get("title") or "")
+                step = str(args.get("step") or "")
+                status = str(args.get("status") or "")
+                if op == "start":
+                    result = {"ok": True, "task": self.memory.start(app, title, step)}
+                elif op == "update":
+                    result = {"ok": True, "task": self.memory.update(app, step=step, status=status, title=title)}
+                elif op == "switch":
+                    result = {"ok": True, "task": self.memory.switch_to(app), "all_active": self.memory.active_list()}
+                elif op == "done":
+                    result = {"ok": True, "task": self.memory.mark_done(app)}
+                elif op == "clear":
+                    self.memory.clear_all()
+                    result = {"ok": True}
+                else:
+                    result = {"tasks": self.memory.active_list()}
+                self._refresh_tasks_ui()
+            elif name == "confirm":
+                approved = await self._ask_confirmation(str(args.get("action") or "Sensitive action"))
+                result = {"approved": approved}
+            elif name == "say":
+                msg = str(args.get("text") or "")
+                self._set_status(self.app_name, msg[:75], "#22c55e")
+                self._ui(lambda m=msg: self.overlay.draw_answer(m))
+                result = {"ok": True}
+            elif name == "draw":
+                result = await self._handle_draw(list(args.get("lines") or []))
+            else:
+                result = {"error": f"unknown tool {name}"}
+        except Exception as exc:
+            _log(f"TOOL {name} EXCEPTION:\n{traceback.format_exc()}")
+            result = {"error": str(exc)[:180]}
+        if self._backend:
+            await self._backend.send_tool_result(ev.call_id, name, result)
+
+    async def _video_feeder(self, backend) -> None:
+        last_seq = -1
+        last_sent = 0.0
+        while not self._shutdown.is_set():
+            frame = self._latest_frame()
+            now = time.monotonic()
+            active = (now - max(self._last_voice_t, self._last_tool_t)) < 6.0
+            gap = 0.9 if active else 2.5
+            if frame and (frame.seq != last_seq) and (now - last_sent >= gap):
+                try:
+                    await backend.send_frame(frame)
+                    last_seq = frame.seq
+                    last_sent = now
+                except Exception:
+                    await asyncio.sleep(0.5)
+            await asyncio.sleep(0.18)
+
+    async def _audio_feeder(self, backend) -> None:
+        audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=40)
+        loop = asyncio.get_running_loop()
+
+        def cb(indata, frames, time_info, status):
+            if self.mic_on and not self._shutdown.is_set():
+                try:
+                    loop.call_soon_threadsafe(audio_q.put_nowait, bytes(indata))
+                except Exception:
+                    pass
+
+        try:
+            with sd.RawInputStream(samplerate=MIC_RATE, channels=1, dtype="int16", blocksize=MIC_BLOCK, callback=cb):
+                while not self._shutdown.is_set():
+                    try:
+                        chunk = await asyncio.wait_for(audio_q.get(), timeout=0.25)
+                    except asyncio.TimeoutError:
+                        continue
+                    if voiced(chunk, threshold=0.012):
+                        self._last_voice_t = time.monotonic()
+                    try:
+                        await backend.send_audio(chunk, MIC_RATE)
+                    except Exception:
+                        await asyncio.sleep(0.2)
+        except Exception as exc:
+            self._set_status("Mic error", str(exc)[:75], "#ef4444")
+
+    async def _live_session_loop(self) -> None:
+        while not self._shutdown.is_set():
+            try:
+                self._set_status("Connecting realtime stream...", self.live_spec, "#eab308")
+                backend = make_backend(self.live_spec, self.cfg)
+                prompt = build_system_prompt(self.app_name, self.memory.summary_text())
+                await backend.connect(prompt, SKYPILOT_TOOLS)
+                _log(f"Connected {self.app_name} -> {self.live_spec}, grounder={self.grounder_spec}")
+                self._backend = backend
+                self._set_status("Watching & Listening...", f"Ready  •  {self.live_spec}  •  Ctrl+Space toggles Mic", "#22c55e")
+
+                vid_task = asyncio.create_task(self._video_feeder(backend))
+                aud_task = asyncio.create_task(self._audio_feeder(backend))
+                out_buf = ""
+                try:
+                    async for ev in backend.events():
+                        if self._shutdown.is_set():
+                            break
+                        if ev.kind == "audio_out" and ev.audio and self.speaker_on:
+                            try:
+                                self._audio_out_q.put_nowait(ev.audio)
+                            except queue.Full:
+                                pass
+                        elif ev.kind == "transcript_in" and ev.text:
+                            self._last_voice_t = time.monotonic()
+                            self._set_status(f'You: "{ev.text.strip()[:42]}"', color="#f97316")
+                        elif ev.kind == "transcript_out" and ev.text:
+                            out_buf = (out_buf + ev.text)[-80:]
+                            self._set_status(out_buf.strip()[:44], out_buf.strip(), "#22c55e")
+                        elif ev.kind == "turn_complete":
+                            out_buf = ""
+                            if self.mic_on:
+                                self._set_status("Watching & Listening...", color="#22c55e")
+                        elif ev.kind == "interrupted":
+                            out_buf = ""
+                            while not self._audio_out_q.empty():
+                                try:
+                                    self._audio_out_q.get_nowait()
+                                except queue.Empty:
+                                    break
+                        elif ev.kind == "tool_call":
+                            asyncio.create_task(self._handle_tool(ev))
+                finally:
+                    vid_task.cancel()
+                    aud_task.cancel()
+                    await backend.close()
+                    self._backend = None
+            except Exception as exc:
+                _log(f"Session error: {exc}")
+                self._set_status("Reconnecting...", str(exc)[:75], "#ef4444")
+                await asyncio.sleep(2.5)
+
+    def quit_app(self) -> None:
+        self._shutdown.set()
+        self._cancel_act.set()
+        self._resolve_confirm(False)
+        try:
+            self.capturer.stop()
+        except Exception:
+            pass
+        try:
+            self.executor.release_all()
+        except Exception:
+            pass
+        if self._hotkey_tid:
+            ctypes.windll.user32.PostThreadMessageW(self._hotkey_tid, 0x0012, 0, 0)
+        try:
+            self.overlay.win.destroy()
+        except Exception:
+            pass
+        self.root.destroy()
+
+    def run(self) -> None:
+        self.root.mainloop()
+
+
+def main() -> None:
+    app_name = os.environ.get("SKYPILOT_NAME", "SkyPilot")
+    live_spec = os.environ.get("FREEFALL_HUD_LIVE", "gemini-live:gemini-4-live")
+    grounder_spec = os.environ.get("FREEFALL_HUD_GROUNDER", "gemini:gemini-3.1-flash-lite")
+    mouse_speed = os.environ.get("SKYPILOT_SPEED", "normal").lower()
+    safe_confirm = os.environ.get("SKYPILOT_CONFIRM", "1") != "0"
+    app = SkyPilotApp(
+        app_name=app_name,
+        live_spec=live_spec,
+        grounder_spec=grounder_spec,
+        mouse_speed=mouse_speed,
+        safe_confirm=safe_confirm,
+    )
+    app.run()
+
+
+if __name__ == "__main__":
+    main()

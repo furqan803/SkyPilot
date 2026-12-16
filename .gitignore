@@ -1,0 +1,28 @@
+# Local secrets & user configuration (NEVER commit!)
+model-config.ps1
+.env
+*.env
+config.toml
+tasks.json
+
+# Logs & runtime recordings
+*.log
+runs/
+pylibs/
+
+# Python / build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS files
+Thumbs.db
+desktop.ini
+.DS_Store

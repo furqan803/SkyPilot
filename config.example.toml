@@ -1,0 +1,12 @@
+# Example Freefall user configuration (~/.config/freefall/config.toml)
+# API keys are never stored here; they are passed via environment variables.
+
+provider = "gemini:gemini-3.1-flash-lite"
+decider = "local"
+stt = "gemini:gemini-3.1-flash-lite"
+stt_language = "en"
+max_turns = 12
+
+[base_urls]
+# Default endpoint for custom OpenAI-compatible models
+openai-compatible = "http://localhost:8000/v1"

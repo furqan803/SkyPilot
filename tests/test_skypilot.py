@@ -1,0 +1,92 @@
+"""Automated unit tests for SkyPilot Windows desktop copilot."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+
+from skypilot.memory import TaskMemory
+from skypilot.safety import detect_sensitive_action, frame_to_screen, normalize_command_line
+from skypilot.windows_control import SPEED_PROFILES, WIN_APP_ALIASES, enum_visible_windows
+
+
+class TestSafetyAndNormalization(unittest.TestCase):
+    def test_detects_sensitive_targets(self):
+        self.assertIsNotNone(detect_sensitive_action('click @"Place Order"'))
+        self.assertIsNotNone(detect_sensitive_action('click @"Pay now"'))
+        self.assertIsNotNone(detect_sensitive_action('click @"Delete permanently"'))
+        self.assertIsNotNone(detect_sensitive_action('click @"Send email"'))
+        self.assertIsNotNone(detect_sensitive_action('click @"Sign in"'))
+        self.assertIsNotNone(detect_sensitive_action("press alt+f4"))
+        self.assertIsNotNone(detect_sensitive_action('click @"Don\'t save"'))
+
+    def test_allows_safe_actions(self):
+        self.assertIsNone(detect_sensitive_action('open "Chrome"'))
+        self.assertIsNone(detect_sensitive_action('click @"Search bar"'))
+        self.assertIsNone(detect_sensitive_action("scroll down 6"))
+        self.assertIsNone(detect_sensitive_action('type "winter jacket"'))
+        self.assertIsNone(detect_sensitive_action("drag 350 400 600 500"))
+
+    def test_normalizes_missing_at_prefix(self):
+        self.assertEqual(normalize_command_line('click "Rectangle shape"'), 'click @"Rectangle shape"')
+        self.assertEqual(normalize_command_line('double "Chrome icon"'), 'double @"Chrome icon"')
+        self.assertEqual(normalize_command_line('drag "Clip 1" "Timeline"'), 'drag @"Clip 1" @"Timeline"')
+        self.assertEqual(normalize_command_line('click @"Already prefixed"'), 'click @"Already prefixed"')
+
+    def test_normalizes_scroll_shorthand(self):
+        self.assertEqual(normalize_command_line("scroll down 8", 1280, 720), "scroll 640 360 0 -8")
+        self.assertEqual(normalize_command_line("scroll up 5", 1280, 720), "scroll 640 360 0 5")
+        self.assertEqual(normalize_command_line("scroll down", 1280, 720), "scroll 640 360 0 -6")
+
+    def test_frame_to_screen_scaling(self):
+        self.assertEqual(frame_to_screen(640, 360, 1280, 720, 1920, 1080), (960, 540))
+        self.assertEqual(frame_to_screen(0, 0, 1280, 720, 1920, 1080), (0, 0))
+        self.assertEqual(frame_to_screen(1280, 720, 1280, 720, 1920, 1080), (1920, 1080))
+
+
+class TestTaskMemory(unittest.TestCase):
+    def test_multitask_switch_and_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "tasks.json")
+            mem = TaskMemory(path)
+
+            # 1. Start video edit in CapCut
+            t1 = mem.start("CapCut", "Make winter promo video", "Added 3 clips to timeline")
+            self.assertEqual(t1["status"], "active")
+
+            # 2. Switch to Chrome/YouTube while CapCut continues in background
+            t2 = mem.start("Chrome", "Search lofi music on YouTube", "Opened YouTube search")
+            self.assertEqual(t2["status"], "active")
+            self.assertEqual(mem.find_by_app("CapCut")["status"], "background")
+
+            # 3. Reload from disk (simulates restart) and switch back to CapCut
+            mem2 = TaskMemory(path)
+            resumed = mem2.switch_to("CapCut")
+            self.assertIsNotNone(resumed)
+            self.assertEqual(resumed["status"], "active")
+            self.assertEqual(resumed["step"], "Added 3 clips to timeline")
+            self.assertEqual(mem2.find_by_app("Chrome")["status"], "background")
+
+            # 4. Mark Chrome done
+            mem2.mark_done("Chrome")
+            self.assertEqual(len(mem2.active_list()), 1)
+            self.assertEqual(mem2.active_list()[0]["app"], "CapCut")
+
+
+class TestWindowsControl(unittest.TestCase):
+    def test_app_aliases_and_speed_profiles(self):
+        self.assertEqual(WIN_APP_ALIASES["chrome"], "chrome")
+        self.assertEqual(WIN_APP_ALIASES["capcut"], "capcut")
+        self.assertEqual(WIN_APP_ALIASES["powerpoint"], "powerpnt")
+        self.assertIn("fast", SPEED_PROFILES)
+        self.assertIn("normal", SPEED_PROFILES)
+        self.assertIn("slow", SPEED_PROFILES)
+
+    def test_enum_visible_windows_returns_list(self):
+        wins = enum_visible_windows({"SkyPilot"})
+        self.assertIsInstance(wins, list)
+
+
+if __name__ == "__main__":
+    unittest.main()
