@@ -89,7 +89,7 @@ flowchart LR
 
 ### 1. Clone & run one-command setup
 ```powershell
-git clone https://github.com/YOUR_USERNAME/SkyPilot.git
+git clone https://github.com/furqan803/SkyPilot.git
 cd SkyPilot
 .\setup.ps1
 ```
