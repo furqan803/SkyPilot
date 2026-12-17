@@ -1,14 +1,20 @@
 <h1 align="center">SkyPilot for Windows</h1>
 
 <p align="center">
-  <b>Skydive-style realtime voice, live-video, and multi-task desktop copilot for Windows — bring your own Gemini, OpenAI, or Custom model.</b>
+  <b>Skydive-style realtime voice, live-video, Windows-expert, and multi-task desktop copilot — built as a 1-click Windows desktop app for everyone (no coding required).</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/furqan803/SkyPilot/archive/refs/tags/v1.0.0.zip">
+    <img src="https://img.shields.io/badge/Download-SkyPilot%20v1.0.0%20for%20Windows%20(.zip)-16a34a?style=for-the-badge&logo=windows" alt="Download SkyPilot for Windows">
+  </a>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/License-MIT-22c55e" alt="License: MIT">
-  <img src="https://img.shields.io/badge/Tests-8%2F8%20Passing-22c55e" alt="Tests Passing">
+  <img src="https://img.shields.io/badge/Tests-17%2F17%20Passing-22c55e" alt="Tests Passing">
 </p>
 
 <p align="center">
@@ -17,23 +23,43 @@
 
 ---
 
-## What is SkyPilot?
+## Download & Install in 3 Easy Steps (No Coding Required!)
 
-**SkyPilot** brings the **Skydive-style realtime desktop agent experience to Windows**  streaming your **live desktop video** and **live microphone audio** straight into a realtime multimodal model (such as **Gemini 4 Live** or **OpenAI Realtime**) over a persistent WebSocket, instead of slow screenshot-then-transcribe loops.
+Anyone can install and use **SkyPilot** like a regular Windows desktop app — **zero PowerShell or code editing needed**:
 
-Talk naturally or type in the same live session, watch your real cursor glide smoothly across the screen, draw on-screen annotations, juggle multiple apps simultaneously with persistent task memory, and stay safe with an inline confirmation gate before sensitive actions.
+1. **Download SkyPilot:**
+   - Click the green button above — or direct download link:
+     👉 **[Download SkyPilot v1.0.0 for Windows (.zip)](https://github.com/furqan803/SkyPilot/archive/refs/tags/v1.0.0.zip)**
+     *(or latest `main`: [SkyPilot-main.zip](https://github.com/furqan803/SkyPilot/archive/refs/heads/main.zip))*
+   - Right-click the downloaded `.zip` file → **Extract All...**
+2. **Double-click `Install-SkyPilot.bat`:**
+   - Automatically installs Python/dependencies if needed and creates a **SkyPilot** icon on your **Desktop** & **Start Menu**.
+   - Launches SkyPilot with **no black terminal window**.
+3. **Paste your API key in the Setup Window:**
+   - On first open, the friendly **SkyPilot Settings** window opens automatically.
+   - Click **"Get a free Gemini key →"** (opens Google AI Studio), paste your key, click **Test Key**, then click **Save & Start SkyPilot**!
+
+After that, just **double-click the SkyPilot icon on your Desktop** anytime and start talking!
 
 ---
 
-## Key Features
+## Why SkyPilot Feels Like OpenAI Skydive on Windows
 
-- **Realtime Voice + Live Desktop Video Streaming** — Continuous `~1 fps` change-gated desktop stream + `16 kHz` raw microphone PCM over WebSocket (zero separate transcription delay) with live spoken replies (`Voice ON/OFF`).
-- **Smooth Visible Cursor, Click Ripples & Realtime Typing** — Watch your real mouse glide smoothly to every target (`Speed: Fast / Normal / Slow`), flash a glowing cyan click ripple, and type character-by-character in real time.
-- **Reliable Windows Scrolling & Drawing** — Multi-tick Win32 wheel scrolling (`scroll down 6`, `scroll up 6`, horizontal & vertical) and smooth `drag` support for Paint, PowerPoint, timelines, and sliders.
-- **Multi-Task Memory & Instant Window Switching** — Juggle **CapCut + Chrome/YouTube + PowerPoint** at the same time. SkyPilot saves your progress per app in `tasks.json`, focuses existing windows via Win32 `SetForegroundWindow` (never launching duplicates), and resumes right where you left off.
-- **Transparent Click-Through Screen Overlay** — Ask SkyPilot to *"circle the search bar"* or *"point to where I should click"* to draw glowing circles, arrows, step badges, labels, and answer cards directly on top of your Windows desktop.
-- **Sensitive Action Confirmation Gate** — Automatically pauses before payments, purchases, checkout, deletes, sending emails/messages, logins/passwords, or `Alt+F4` and slides open an **Allow / Deny** bar.
-- **Bring Your Own Model (Paid API or Custom)** — Works out of the box with Google Gemini (`gemini-4-live` + `gemini-3.1-flash-lite` / `gemini-3.5-flash` / `gemini-3.1-pro-preview`), OpenAI Realtime, or **any custom OpenAI-compatible model** (OpenRouter, Groq, Ollama, LM Studio, vLLM, LiteLLM) via one config file.
+Unlike slow screenshot-then-transcribe bots, **SkyPilot streams everything LIVE**:
+
+- **True Realtime Live Audio + Live Video Stream** — Streams continuous desktop video + raw `16 kHz` mic audio straight into **Gemini 4 Live** (or OpenAI Realtime) over a persistent WebSocket, pushing fresh post-action frames immediately (`~150 ms`) and supporting **direct 0–1000 live-video coordinates** (zero extra lookup round-trip!).
+- **Deep Windows 10/11 OS Mastery (`windows_feature`)** — Knows where every Windows setting, shortcut, and feature lives and executes them in **< 50 ms**:
+  - **Settings pages:** Wi-Fi, Bluetooth, VPN, Display, Night Light, Dark Mode, Sound, Mic/Camera Privacy, Battery, Storage, Installed Apps, Startup Apps, Windows Update, Defender, Printers, About.
+  - **Window & Desktop control:** Snap Left/Right, Maximize, Minimize, Show Desktop, Task View, Virtual Desktops (`new_desktop`, `next_desktop`), Task Manager, Snipping Tool, Clipboard History, Volume & Media controls.
+  - **Instant keyboard mastery:** Chrome/Edge (`Ctrl+L`, `Ctrl+T`, `Ctrl+Shift+T`), File Explorer, PowerPoint, CapCut, Office shortcuts.
+- **Autonomous Multi-Step Task Completion + Multi-Task Memory** — Registers multi-step checklists (`Open Chrome → Go to YouTube → Search → Play first video`) and finishes every step instead of stopping halfway. Juggle **CapCut + Chrome/YouTube + PowerPoint** simultaneously — SkyPilot remembers each app's exact progress in `tasks.json`, focuses already-open windows cleanly, and resumes right where you left off.
+- **Smooth Visible Mouse, Click Ripples & Realtime Typing** — Watch your real mouse glide smoothly (`Speed: Fast / Normal / Slow`), flash glowing cyan click ripples, scroll smoothly across Chrome/CapCut/Explorer, drag shapes in Paint/PowerPoint, and type character-by-character live.
+- **Animated On-Screen Drawing & Custom Text Colors** — Say *"write that in red"* or *"draw a scene of my life with a camera, YouTube icon, sun, and title 'A Life in Motion'"* to watch stroke-by-stroke vector art and custom-styled text render live on a transparent click-through Windows overlay!
+- **1-Second Safe Folder Organizer (+ Full Undo)** — Say *"organize my Downloads folder"* or *"clean up my Desktop"* to sort loose files into `Images/`, `Videos/`, `Documents/`, `Installers/`, `Archives/`, `Code/` in under 1 second — nothing is ever deleted, and *"undo"* reverses every move!
+- **Dynamic Wake-Word / Conversation Guard** — Recording a video or talking to someone nearby? Say *"I'm talking to the camera, only wake up when I call you Sparsh"* — SkyPilot switches to `Wake: Sparsh` mode and stays quiet until addressed by name.
+- **Login Handoff & Hard Safety Guardrails** — Automatically pauses on login/OTP/CAPTCHA/banking pages with a **`Your turn — Resume`** banner. Hard-blocks entering bank passwords/PINs, money transfers, and bypassing CAPTCHAs; asks explicit **Allow / Deny** approval before payments, purchases, deletes, sending messages, or `Alt+F4`.
+- **Dedicated Copyable Popup Window for Summaries & Scripts** — Whenever you ask for a **summary, video/presentation script, code, or notes**, SkyPilot opens a sleek dark-glass popup window with **Copy All**, **Save As...**, and **Pin ON/OFF** buttons.
+- **Bring Your Own Custom Model** — Click **Settings** on the floating bar anytime to plug in any **Custom OpenAI-Compatible Model** (Base URL + API Key + Model Name: OpenRouter, Claude, GPT, DeepSeek, Ollama, LM Studio, vLLM) or switch models.
 
 ---
 
@@ -45,13 +71,11 @@ Talk naturally or type in the same live session, watch your real cursor glide sm
 </p>
 
 ### 2. Persistent Multi-Task Memory Drawer
-Switch between CapCut, Chrome, YouTube, PowerPoint, and more without losing context — click **Tasks** on the floating HUD or just say *"go back to CapCut and continue my video"*.
 <p align="center">
   <img src="assets/hud-tasks.png" alt="SkyPilot Multi-Task Memory Drawer" width="820">
 </p>
 
 ### 3. Sensitive Action Confirmation Gate
-High-risk actions (checkout, payments, deletes, sending, logins, closing unsaved work) pause automatically until you click **Allow** or **Deny**.
 <p align="center">
   <img src="assets/hud-safety.png" alt="SkyPilot Sensitive Action Safety Gate" width="820">
 </p>
@@ -63,144 +87,82 @@ High-risk actions (checkout, payments, deletes, sending, logins, closing unsaved
 ```mermaid
 flowchart LR
     MIC["Live Mic (16 kHz PCM)"] --> WS["Realtime WebSocket<br/>(Gemini 4 Live / OpenAI Realtime)"]
-    SCR["Live Desktop Feed (~1 fps MSS)"] --> WS
+    SCR["Live Desktop Stream (~1 fps + instant post-act push)"] --> WS
     TXT["Inline Text Input"] --> WS
 
-    WS -->|"Spoken Audio (24 kHz)"| SPK["Speakers + HUD Subtitles"]
-    WS -->|"act / find / draw"| GND["Visual UI Grounder<br/>(Gemini / Custom Vision Model)"]
-    WS -->|"switch_window / list_windows"| WIN["Win32 Window Manager<br/>(EnumWindows + SetForegroundWindow)"]
-    WS -->|"task start / update / switch"| MEM["Persistent Task Memory<br/>(tasks.json + HUD Drawer)"]
-
-    GND --> SAFE{"Sensitive Action<br/>Safety Gate"}
-    SAFE -->|"Sensitive"| CONF["Allow / Deny HUD Bar"]
-    CONF -->|"Allow"| INP["Smooth Win32 SendInput<br/>(Move, Click, Scroll, Drag, Type)"]
-    SAFE -->|"Safe"| INP
-    GND --> OVL["Click-Through Screen Overlay<br/>(Circles, Arrows, Labels, Ripples)"]
+    WS -->|"Spoken Audio (24 kHz)"| SPK["Speakers + Custom-Styled Overlay"]
+    WS -->|"Direct 0-1000 Coords / Grounder"| SAFE{"Hard Guardrails +<br/>Allow/Deny Gate"}
+    WS -->|"windows_feature"| WINOS["Windows 10/11 OS Engine<br/>(ms-settings:, Snap, Media, Shortcuts)"]
+    WS -->|"switch_window / organize_folder"| WIN["Win32 Window & File Manager"]
+    WS -->|"task checklist"| MEM["Multi-Task Memory (tasks.json)"]
+    WS -->|"show_output"| POP["Dedicated Copyable Popup Window"]
+    WS -->|"draw / draw_scene"| OVL["Click-Through Animated Overlay"]
+    SAFE -->|"Approved"| INP["Smooth Win32 SendInput<br/>(Move, Click, Scroll, Drag, Type)"]
 ```
 
 ---
 
-## Quick Start (Windows 10 / 11 — 2 Minutes)
+## Controls on the Floating Bar
 
-### Prerequisites
-- **Windows 10 or 11 (x64)**
-- **Python 3.11+** (or install the [Freefall v0.2.0 Windows MSI](https://github.com/walidboulanouar/freefall/releases), which bundles Python 3.12 + Freefall automatically)
-- A **Google Gemini API key** (for `gemini-4-live`) or an OpenAI / Custom OpenAI-compatible API key
+| Control | What it does |
+|---|---|
+| **Just speak** (green dot) | SkyPilot watches your screen and acts in real time |
+| **`Ctrl + Space`** or **Mic ON/OFF** | Mute / unmute microphone from any app |
+| **Voice ON/OFF** | Toggle spoken voice replies |
+| **Wake: Any / Name** | Shows active wake-word guard (click to reset to always-listening) |
+| **Speed: Fast / Normal / Slow** | Adjust visible mouse glide & realtime typing speed |
+| **Tasks (N)** | Open persistent multi-task checklist drawer & switch apps |
+| **Type** | Type a command into the exact same live session |
+| **Settings** | Open the graphical Settings window (API keys, custom models, speed, safety) |
+| **Stop** | Cancel active actions, release keys, and clear screen drawings |
 
-### 1. Clone & run one-command setup
+---
+
+## Try Saying These Commands
+
+- *"Open Chrome, go to YouTube, search for lofi coding beats, and play the first video."*
+- *"Turn on Dark Mode settings"* / *"Open Wi-Fi settings"* / *"Snap this window to the left."*
+- *"My Downloads folder is messy — organize it for me."* *(and later: "Undo organizing Downloads")*
+- *"Write 'Hello World' in red with a dark background."*
+- *"Draw a scene titled 'A Life in Motion' with a stick figure, camera, YouTube icon, and sun."*
+- *"I am talking to the camera right now — only wake up when I call you Sparsh."*
+- *"Write a 30-second YouTube intro script"* → opens in the **dedicated copyable popup window**!
+- *"Start editing in CapCut... while that exports, open Chrome and search Pinterest... now go back to CapCut and continue where we left off."*
+
+---
+
+## For Developers (CLI & Antigravity MCP Integration)
+
 ```powershell
 git clone https://github.com/furqan803/SkyPilot.git
 cd SkyPilot
 .\setup.ps1
-```
-`setup.ps1` installs `sounddevice` (and Freefall into `.venv` if the Freefall MSI isn't installed) and creates your local gitignored `model-config.ps1`.
-
-### 2. Add your API key
-Open `model-config.ps1` and paste your key:
-```powershell
-$APP_NAME       = "SkyPilot"
-$GEMINI_API_KEY = "YOUR_GEMINI_API_KEY"
-$LIVE_MODEL     = "gemini-live:gemini-4-live"
-$GROUNDER_MODEL = "gemini:gemini-3.1-flash-lite"
+.\skypilot.ps1 check     # Run automated test suite (17/17 tests)
+.\skypilot.ps1 test      # Ping your configured Gemini or Custom model
+.\skypilot.ps1           # Launch SkyPilot floating HUD
 ```
 
-### 3. Test your model connection
-```powershell
-.\skypilot.ps1 test
-```
-
-### 4. Launch SkyPilot
-```powershell
-.\skypilot.ps1
-```
-The floating **SkyPilot** glass bar appears at the top-center of your screen — just speak naturally!
+**Antigravity MCP Server:** SkyPilot also ships a stdio MCP server (`python -m skypilot.mcp_server`) exposing `skypilot_launch_realtime_hud`, `skypilot_capture_screen`, `skypilot_navigate_os`, `skypilot_windows`, `skypilot_windows_feature`, `skypilot_tasks`, `skypilot_organize_folder`, and `skypilot_show_popup`.
 
 ---
 
-## Using a Custom Model (Base URL + API Key + Model Name)
+## Verified Automated Test Results (`17/17 Passing`)
 
-Want to plug in a higher-tier vision model (e.g., **OpenRouter**, **Claude**, **GPT**, **DeepSeek**, **Ollama**, **LM Studio**, or **vLLM**) for UI grounding or CLI tasks?
-
-1. Open `model-config.ps1` and configure your custom endpoint:
-   ```powershell
-   $ACTIVE_PROFILE  = "custom"
-   $GROUNDER_MODEL  = "custom"   # uses your custom model for visual clicking!
-
-   $CUSTOM_BASE_URL = "https://openrouter.ai/api/v1"   # any /v1 OpenAI-compatible URL
-   $CUSTOM_API_KEY  = "sk-or-your-key"
-   $CUSTOM_MODEL    = "anthropic/claude-sonnet-4"
-   ```
-   *(For non-HTTPS `http://` on another LAN machine, set `$ALLOW_CLEARTEXT_HTTP = "1"`. Not needed for `https://` or `http://localhost`.)*
-2. Test it:
-   ```powershell
-   .\skypilot.ps1 test
-   ```
-3. Launch SkyPilot:
-   ```powershell
-   .\skypilot.ps1
-   ```
-
----
-
-## Controls & Commands
-
-| Control | Action |
-|---|---|
-| **Just speak** (green dot) | SkyPilot watches your screen and acts immediately |
-| **`Ctrl + Space`** or **Mic ON/OFF** | Mute / unmute microphone from any app |
-| **Voice ON/OFF** | Toggle spoken voice replies |
-| **Speed: Fast / Normal / Slow** | Adjust visible mouse glide & realtime typing speed |
-| **Tasks (N)** | Open the persistent multi-task memory drawer & switch apps |
-| **Type** | Send a text command into the same live session |
-| **Stop** | Cancel active actions, release keys, and clear screen drawings |
-
-### Example Voice Workflows
-- *"Open Chrome, go to YouTube, and search for lofi beats, then scroll down."*
-- *"Circle the Windows Start button and label it Step 1."*
-- *"Open Paint, select the rectangle tool, and drag a box in the middle of the canvas."*
-- *"Start making a video in CapCut... okay while that exports, switch to Chrome and open YouTube... now go back to CapCut and continue where we left off."*
-
----
-
-## Verified Working Tests
-
-Run the automated test suite anytime:
-```powershell
-.\skypilot.ps1 check
-```
-
-Latest verified test output (`Windows 11 x64`, `Python 3.12`):
 ```text
-Running SkyPilot automated test suite...
-test_allows_safe_actions (test_skypilot.TestSafetyAndNormalization) ... ok
-test_detects_sensitive_targets (test_skypilot.TestSafetyAndNormalization) ... ok
-test_frame_to_screen_scaling (test_skypilot.TestSafetyAndNormalization) ... ok
-test_normalizes_missing_at_prefix (test_skypilot.TestSafetyAndNormalization) ... ok
-test_normalizes_scroll_shorthand (test_skypilot.TestSafetyAndNormalization) ... ok
-test_multitask_switch_and_persistence (test_skypilot.TestTaskMemory) ... ok
-test_app_aliases_and_speed_profiles (test_skypilot.TestWindowsControl) ... ok
-test_enum_visible_windows_returns_list (test_skypilot.TestWindowsControl) ... ok
-
-----------------------------------------------------------------------
-Ran 8 tests in 0.018s
-
-OK
+Ran 17 tests in 1.809s — OK
+- Sensitive action confirmation classifier & hard bank/CAPTCHA guardrails
+- Windows 10/11 OS Mastery Settings URI & feature routing
+- Direct-live coordinate scaling, missing-@ normalization & scroll shorthand
+- Multi-step task checklist persistence & app-switching resume digest
+- Safe folder organizer (Images/Videos/Documents/Installers/Code) + full Undo
+- Animated overlay color resolution & dedicated summary/script popup styles
+- GUI Setup/Settings key validation & MCP server tool registration
 ```
-
-### Live End-to-End Verification Log (Windows 11 + Gemini 4 Live)
-- **WebSocket Realtime Stream:** `gemini-live:gemini-4-live` connected (`audio_out` + `transcript_out` streaming `< 1s`).
-- **Visual UI Grounding:** `gemini:gemini-3.1-flash-lite` accurately resolved screen UI coordinates (`1280x720` → `1920x1080`).
-- **Live Actions Verified:** `open "Chrome"`, `open "Paint"`, `open "https://..."`, smooth visible cursor `click`, realtime `type`, multi-tick `scroll`, smooth `drag`, `switch_window`, transparent `ScreenOverlay`, and sensitive-action `confirm` gate.
-
----
-
-
 
 ## Security & Privacy
 
-- `model-config.ps1`, `.env`, `tasks.json`, and `*.log` are strictly ignored in `.gitignore` — **API keys are never committed**.
-- Screen frames and audio are streamed directly to the provider you configure; nothing is stored on disk unless you enable logs.
-- Sensitive actions pause for explicit **Allow / Deny** confirmation when `$SAFE_CONFIRM = "1"`.
+- Your API keys are saved **only locally** on your PC (`%USERPROFILE%\.config\freefall\skypilot-settings.json` / gitignored `model-config.ps1`) and are never committed or shared.
+- Hard guardrails block entering bank passwords/PINs, money transfers, and bypassing CAPTCHAs; sensitive actions require explicit **Allow / Deny** confirmation.
 
 ## Credits & License
 

@@ -45,6 +45,7 @@ from freefall.types import Frame
 from .memory import TaskMemory
 from .organizer import organize_folder, undo_last_organize
 from .safety import detect_hard_blocked_action, detect_sensitive_action, frame_to_screen, normalize_command_line
+from .win_knowledge import run_windows_feature
 from .windows_control import WIN_APP_ALIASES, enum_visible_windows, focus_hwnd, get_cursor_pos
 
 DATA_DIR = os.environ.get("SKYPILOT_DATA_DIR") or os.path.join(os.path.expanduser("~"), ".config", "freefall")
@@ -369,6 +370,14 @@ def skypilot_tasks(
         mem.clear_all()
         return {"ok": True}
     return {"active_tasks": mem.active_list()}
+
+
+@mcp.tool()
+def skypilot_windows_feature(feature: str, value: str = "") -> dict[str, Any]:
+    """Instantly trigger any Windows 10/11 OS Settings page or system action (<50ms):
+    wifi, bluetooth, display, dark mode, sound, battery, storage, apps, startup, update, privacy,
+    snap_left, snap_right, maximize, minimize, task_manager, snip, clipboard_history, volume_up, volume_down, volume_mute, open_downloads."""
+    return run_windows_feature(feature, value)
 
 
 @mcp.tool()

@@ -48,11 +48,13 @@ if (-not (Test-Path $ConfigFile)) {
     $UserConfig = Join-Path $env:USERPROFILE ".config\freefall\model-config.ps1"
     if (Test-Path $UserConfig) { $ConfigFile = $UserConfig }
 }
-if ($Action -ne "check" -and $Action -ne "help") {
+if ($Action -ne "check" -and $Action -ne "help" -and $Action -ne "start") {
     if (-not (Test-Path $ConfigFile)) {
-        Write-Error "Missing model-config.ps1. Run .\setup.ps1 first and add your API key."
+        Write-Error "Missing model-config.ps1. Run .\setup.ps1 first or launch SkyPilot GUI to configure your API key."
         exit 1
     }
+    . $ConfigFile
+} elseif ($Action -eq "start" -and (Test-Path $ConfigFile)) {
     . $ConfigFile
 }
 

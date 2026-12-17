@@ -104,6 +104,7 @@ class TestPopupAndMCPIntegration(unittest.TestCase):
         for expected in (
             "show_output",
             "switch_window",
+            "windows_feature",
             "task",
             "confirm",
             "organize_folder",
@@ -113,6 +114,33 @@ class TestPopupAndMCPIntegration(unittest.TestCase):
             "draw_scene",
         ):
             self.assertIn(expected, names)
+
+    def test_windows_os_mastery_knowledge(self):
+        from skypilot.win_knowledge import WINDOWS_OS_MASTERY_GUIDE, WINDOWS_SETTINGS_URIS, run_windows_feature
+
+        for key in ("wifi", "bluetooth", "display", "dark mode", "sound", "storage", "update", "battery", "apps"):
+            self.assertIn(key, WINDOWS_SETTINGS_URIS)
+        self.assertIn("ctrl+l", WINDOWS_OS_MASTERY_GUIDE)
+        bad = run_windows_feature("nonexistent_feature_xyz")
+        self.assertFalse(bad["ok"])
+
+    def test_multistep_task_checklist_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mem = TaskMemory(os.path.join(tmp, "tasks.json"))
+            mem.start("Chrome", "Play lofi on YouTube", steps=["Open Chrome", "Go to YouTube", "Search lofi", "Play first video"])
+            mem.update("Chrome", completed_step="Open Chrome", step="Going to YouTube")
+            digest = mem.pending_digest()
+            self.assertEqual(len(digest), 1)
+            self.assertNotIn("Open Chrome", digest[0]["remaining_steps"])
+            self.assertIn("Play first video", digest[0]["remaining_steps"])
+
+    def test_settings_ui_key_validation(self):
+        from skypilot.settings_ui import has_valid_key
+
+        self.assertFalse(has_valid_key({"live_model": "gemini-live:gemini-4-live", "gemini_api_key": ""}))
+        self.assertTrue(has_valid_key({"live_model": "gemini-live:gemini-4-live", "gemini_api_key": "test-key"}))
+        self.assertFalse(has_valid_key({"live_model": "openai-realtime:gpt-realtime", "openai_api_key": ""}))
+        self.assertTrue(has_valid_key({"live_model": "openai-realtime:gpt-realtime", "openai_api_key": "sk-test"}))
 
     def test_hard_guardrails_block_bank_and_captcha(self):
         from skypilot.safety import detect_hard_blocked_action
@@ -163,6 +191,7 @@ class TestPopupAndMCPIntegration(unittest.TestCase):
             "skypilot_capture_screen",
             "skypilot_navigate_os",
             "skypilot_windows",
+            "skypilot_windows_feature",
             "skypilot_tasks",
             "skypilot_organize_folder",
             "skypilot_show_popup",

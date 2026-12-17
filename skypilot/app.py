@@ -52,6 +52,8 @@ from .organizer import organize_folder, undo_last_organize
 from .overlay import ScreenOverlay
 from .popup import open_output_popup
 from .safety import detect_hard_blocked_action, detect_sensitive_action, frame_to_screen, normalize_command_line
+from .settings_ui import apply_settings_to_env, has_valid_key, load_settings, open_settings_dialog
+from .win_knowledge import WINDOWS_OS_MASTERY_GUIDE, run_windows_feature
 from .windows_control import SPEED_PROFILES, WIN_APP_ALIASES, enum_visible_windows, focus_hwnd, get_cursor_pos
 
 MIC_RATE = 16000
@@ -72,16 +74,31 @@ UNDO_ORG_PATH = os.path.join(DATA_DIR, "last_organize_undo.json")
 SKYPILOT_TOOLS = [
     ToolSpec(
         "act",
-        'Run Windows desktop actions in order: click @"target", double @"target", right @"target", '
-        'drag @"from" @"to" (or drag X1 Y1 X2 Y2), scroll @"area" 0 -6 (negative DY=scroll DOWN, positive DY=scroll UP), '
-        'scroll down 6, scroll up 6, type "text", press KEY (e.g. enter, ctrl+a, ctrl+l, ctrl+t, alt+tab), '
-        'open "App or URL", wait 300. Always prefix UI descriptions with @ like @"Search box".',
+        'Run Windows desktop actions in order at realtime speed! '
+        'FASTEST PATH (0 extra latency): write direct coordinates on the 0-1000 screen grid from the live video feed: '
+        'click 500 250, double 300 400, right 500 500, drag 200 300 700 550, scroll 500 500 0 -6 (negative DY=DOWN, positive DY=UP), '
+        'scroll down 6, scroll up 6, type "text", press KEY (enter, ctrl+l, ctrl+t, alt+tab), open "App or URL", wait 250. '
+        'Only use @"description" if a tiny UI icon is unclear and needs extra visual lookup.',
         {
             "type": "object",
             "properties": {
                 "lines": {"type": "array", "items": {"type": "string"}, "description": "One command per item."}
             },
             "required": ["lines"],
+        },
+    ),
+    ToolSpec(
+        "windows_feature",
+        'Instantly open ANY Windows 10/11 Settings page, snap/maximize/minimize windows, control volume/media, or launch Windows system tools in <50ms! '
+        'Settings: wifi, bluetooth, vpn, display, night light, dark mode, wallpaper, taskbar, sound, microphone, camera, battery, power, storage, apps, default apps, startup, update, defender, privacy, time, language, keyboard, mouse, printers, about. '
+        'Actions: maximize, minimize, restore, snap_left, snap_right, show_desktop, task_view, new_desktop, next_desktop, prev_desktop, task_manager, snip, clipboard_history, emoji, quick_settings, notifications_center, explorer, open_downloads, open_desktop, open_documents, volume_up, volume_down, volume_mute, play_pause, next_track, prev_track.',
+        {
+            "type": "object",
+            "properties": {
+                "feature": {"type": "string", "description": 'Windows feature or Settings name, e.g. "wifi", "dark mode", "snap_left", "volume_up", "task_manager"'},
+                "value": {"type": "string", "description": "Optional count for volume_up/volume_down (e.g. '5')"},
+            },
+            "required": ["feature"],
         },
     ),
     ToolSpec(
@@ -101,8 +118,8 @@ SKYPILOT_TOOLS = [
     ),
     ToolSpec(
         "task",
-        "Multi-task memory manager. Track multiple concurrent tasks across apps (e.g. CapCut video editing in background while browsing YouTube in Chrome). "
-        "Always save/update progress BEFORE switching apps, and check saved tasks when returning to an app so you continue right where you left off.",
+        "Multi-task completion & memory manager. For ANY multi-step instruction, register all steps with op='start' and steps=[...]. "
+        "Mark steps done with completed_step='...' as you finish each one. NEVER stop halfway — finish ALL remaining steps, and when switching between concurrent apps (e.g. CapCut + Chrome/YouTube), update status='background' so you resume right where you left off!",
         {
             "type": "object",
             "properties": {
@@ -110,6 +127,8 @@ SKYPILOT_TOOLS = [
                 "app": {"type": "string"},
                 "title": {"type": "string"},
                 "step": {"type": "string"},
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "Full ordered checklist of steps to complete"},
+                "completed_step": {"type": "string", "description": "Step just finished"},
                 "status": {"type": "string", "enum": ["active", "background", "paused", "done"]},
             },
             "required": ["op"],
@@ -266,25 +285,26 @@ def build_system_prompt(app_name: str, tasks_summary: str, wake_word: str = "") 
     return f"""You are {app_name}, an ultra-fast Skydive-style realtime voice, screen, and multi-task desktop copilot on the user's Windows PC. You hear the user live and watch their desktop continuously (~1 fps; newest frame is current).
 
 Core capabilities & rules:
-1. ACT FAST & NATURALLY: Start acting as soon as intent is clear. Keep spoken replies short (1 crisp sentence) and never read raw coordinates.
-2. TARGETING: ALWAYS prefix UI descriptions with `@`, e.g. `click @"Search bar"`.
-3. SCROLLING on Windows: Negative DY scrolls DOWN (`scroll down 6` or `scroll @"main area" 0 -6`); positive DY scrolls UP (`scroll up 6`).
-4. DRAWING & CUSTOM OVERLAYS:
-   - If the user asks to change text color/style (e.g. "write that in red", "bigger text"), call `set_overlay_style(...)` and `say(text=..., color="red")`.
-   - If the user asks you to **draw a picture, scene, concept, or illustration** (e.g. "draw my life", "sketch a flowchart"), call `draw_scene(title="...", elements=[...])` with rich, creative vector shapes (circles, rects, polylines, stars, arrows, labels) so it animates live on screen!
-   - For drawing inside Paint/PowerPoint, use `drag X1 Y1 X2 Y2`.
+1. TRUE LIVE STREAMING SPEED (NO SLOW SCREENSHOT LOOPS):
+   - You receive a LIVE video stream of the entire Windows screen continuously (plus a fresh frame immediately after every action).
+   - For maximum Skydive speed, write DIRECT 0-1000 normalized screen coordinates (`click 500 250`, `drag 200 300 700 500`, `scroll 500 500 0 -6`) directly from what you see in the live video feed — ZERO extra lookup delay! Use `@"element"` only for tiny/ambiguous buttons.
+   - Start acting immediately as soon as intent is clear. Keep spoken replies crisp (1 short sentence) and never read coordinates aloud.
+2. COMPLETE EVERY INSTRUCTION END-TO-END (MULTI-STEP + MULTI-TASK):
+   - When the user gives a multi-step instruction ("open Chrome, go to YouTube, search for X, and play the first video"), ALWAYS register the checklist via `task(op="start", app="...", title="...", steps=[...])`, execute every step in sequence using fresh live frames, and DO NOT stop until ALL steps are visibly completed on screen (then call `task(op="done", app="...")`)!
+   - If the user asks for a second task while Task 1 is in progress ("while CapCut exports, open YouTube"), save Task 1 as `status="background"` with its exact remaining steps, complete Task 2, and proactively remind/resume Task 1 right where it left off!
+3. {WINDOWS_OS_MASTERY_GUIDE}
+4. SCROLLING & DRAWING:
+   - Negative DY scrolls DOWN (`scroll down 6` or `scroll 500 500 0 -6`); positive DY scrolls UP (`scroll up 6`).
+   - If the user asks to change text color/style ("write that in red"), call `set_overlay_style(...)` and `say(text=..., color="red")`.
+   - If the user asks you to draw a scene/illustration ("draw my life"), call `draw_scene(title="...", elements=[...])` for animated live sketching!
 5. FAST FILE & FOLDER ORGANIZING:
-   - If the user asks to clean up or organize Downloads, Desktop, or Documents, call `organize_folder(folder="Downloads")` — it arranges everything cleanly in <1 second with undo support (`undo=True`).
-6. MULTI-TASKING & WINDOW SWITCHING:
-   - Track concurrent tasks with `task(op, app, title, step, status)` and switch cleanly with `switch_window(query)` (never launch duplicate copies of open apps).
-   - When returning to an app ("go back to CapCut"), call `switch_window("CapCut")`, read the saved step, and continue right where you left off.
-7. LOGIN HANDOFF & HARD SAFETY GUARDRAILS:
-   - On login pages, 2FA/OTP prompts, CAPTCHAs, or banking portals (e.g., ICICI Bank / netbanking): NEVER ask for or type bank passwords/PINs, NEVER make transfers, and NEVER bypass security/CAPTCHAs. Instead call `request_user_handoff(reason="Please log in and click Resume — I will continue afterwards.")`!
-   - Before purchases, payments, deletes, sending emails/messages, or closing unsaved work, ALWAYS call `confirm(action="...")` first.
-   - If asked about your guardrails or trust, be transparent: "I never enter bank passwords or make transfers, I don't send messages without your instruction, sensitive or irreversible actions require your approval, and you can watch my cursor and interrupt anytime."
-8. SUMMARIES & SCRIPTS (DEDICATED POPUP WINDOW):
+   - For Downloads, Desktop, or Documents cleanup, call `organize_folder(folder="Downloads")` (<1 second, with `undo=True` support).
+6. LOGIN HANDOFF & HARD SAFETY GUARDRAILS:
+   - On login pages, 2FA/OTP prompts, CAPTCHAs, or banking portals: NEVER enter bank passwords/PINs, NEVER make transfers, NEVER bypass security/CAPTCHAs. Call `request_user_handoff(reason="Please log in and click Resume — I will continue afterwards.")`!
+   - Before payments, purchases, deletes, sending messages/emails, or closing unsaved work, ALWAYS call `confirm(action="...")` first.
+7. SUMMARIES & SCRIPTS (DEDICATED POPUP WINDOW):
    - Whenever the user asks for a summary, video/presentation script, code snippet, email draft, or structured notes, ALWAYS call `show_output(title="...", content="...", kind="summary"|"script"|"code"|"notes")` so it opens in a dedicated copyable popup window!
-9. CONVERSATION GUARD / WAKE WORD:{wake_rule}
+8. CONVERSATION GUARD / WAKE WORD:{wake_rule}
 
 Currently saved tasks:
 {tasks_summary}
@@ -416,6 +436,9 @@ class SkyPilotApp:
         self.type_btn = tk.Button(row, text="Type", command=self.toggle_text_box, bg="#1e293b", fg="#e2e8f0", **btn_cfg)
         self.type_btn.pack(side="left", padx=(0, 4))
 
+        self.cfg_btn = tk.Button(row, text="Settings", command=self.open_settings, bg="#1e293b", fg="#cbd5e1", **btn_cfg)
+        self.cfg_btn.pack(side="left", padx=(0, 4))
+
         self.stop_btn = tk.Button(row, text="Stop", command=self.emergency_stop, bg="#991b1b", fg="#fecaca", **btn_cfg)
         self.stop_btn.pack(side="left", padx=(0, 4))
 
@@ -507,11 +530,26 @@ class SkyPilotApp:
         frames = self.ring.latest(1)
         return frames[-1] if frames else None
 
-    def _to_screen(self, x: int, y: int) -> tuple[int, int]:
+    def _to_screen(self, x: int, y: int, *, norm1000: bool = False) -> tuple[int, int]:
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        if norm1000:
+            return int(round((max(0, min(1000, x)) / 1000.0) * sw)), int(round((max(0, min(1000, y)) / 1000.0) * sh))
         frame = self._latest_frame()
         if not frame:
             return x, y
-        return frame_to_screen(x, y, frame.width, frame.height, self.root.winfo_screenwidth(), self.root.winfo_screenheight())
+        return frame_to_screen(x, y, frame.width, frame.height, sw, sh)
+
+    def open_settings(self) -> None:
+        def on_saved(data: dict) -> None:
+            self.app_name = data.get("app_name") or self.app_name
+            self.speed_mode = data.get("mouse_speed") if data.get("mouse_speed") in SPEED_PROFILES else self.speed_mode
+            self.safe_confirm = bool(data.get("safe_confirm", True))
+            self.brand_lbl.config(text=self.app_name)
+            self.spd_btn.config(text=f"Speed: {self.speed_mode.title()}")
+            self._set_status("Settings saved", "Restart SkyPilot if you changed the live model", "#22c55e")
+
+        open_settings_dialog(self.root, on_saved=on_saved)
 
     def _start_drag(self, event: tk.Event) -> None:
         self._drag_x = event.x_root - self.root.winfo_x()
@@ -835,7 +873,10 @@ class SkyPilotApp:
         finally:
             self._loop.close()
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None, str]:
+    async def _resolve_line(self, line: str) -> tuple[str | None, str | None, str, bool]:
+        """Resolve line; returns (resolved, err, label, is_norm1000_grid).
+        Direct numeric coordinates from the live video stream use the 0..1000 normalized grid (ZERO extra HTTP call);
+        @"target" references resolve to frame pixels via the grounder."""
         frame = self._latest_frame()
         fw = frame.width if frame else 1280
         fh = frame.height if frame else 720
@@ -844,7 +885,9 @@ class SkyPilotApp:
         verb = m_verb.group(1).lower() if m_verb else ""
         label = ""
         if "@" not in norm or verb not in (REF_VERBS | {"right"}):
-            return norm, None, label
+            # Shorthand `scroll down 6` generated frame-pixel coords; direct model coords like `click 500 250` use 0..1000 grid
+            was_shorthand = bool(re.match(r"^scroll\s+(down|up)\b", line.strip(), re.IGNORECASE))
+            return norm, None, label, (not was_shorthand)
 
         out = norm
         for match in list(REF.finditer(norm)):
@@ -857,9 +900,22 @@ class SkyPilotApp:
                 label = target
                 found = await self.resolver.find(target)
             if not found:
-                return None, f"could not locate {match.group(0)}", label
+                return None, f"could not locate {match.group(0)}", label, False
             out = out.replace(match.group(0), f"{found.x} {found.y}", 1)
-        return out, None, label
+        return out, None, label, False
+
+    async def _push_frame_now(self) -> None:
+        """Immediately push the newest desktop frame to the live WebSocket right after an action
+        so the model sees the effect instantaneously (~150ms) instead of waiting for the periodic feeder."""
+        if not self._backend:
+            return
+        await asyncio.sleep(0.14)
+        frame = self._latest_frame()
+        if frame:
+            try:
+                await self._backend.send_frame(frame)
+            except Exception:
+                pass
 
     async def _open_or_focus_windows(self, target: str) -> tuple[bool, str]:
         t = target.strip()
@@ -918,7 +974,7 @@ class SkyPilotApp:
                     results.append(f"{raw} (denied by user)")
                     break
 
-            resolved, err, label = await self._resolve_line(raw)
+            resolved, err, label, is_norm1000 = await self._resolve_line(raw)
             if err or not resolved:
                 results.append(f"{raw} (error: {err})")
                 break
@@ -953,15 +1009,15 @@ class SkyPilotApp:
                 continue
 
             if verb == "scroll":
-                sx, sy = self._to_screen(int(parsed.args["x"]), int(parsed.args["y"]))
+                sx, sy = self._to_screen(int(parsed.args["x"]), int(parsed.args["y"]), norm1000=is_norm1000)
                 await self._smooth_scroll(sx, sy, int(parsed.args.get("dx", 0)), int(parsed.args.get("dy", 0)))
                 results.append(f"{resolved} (ok)")
                 frame = self._latest_frame()
                 continue
 
             if verb == "drag":
-                sx1, sy1 = self._to_screen(int(parsed.args["x1"]), int(parsed.args["y1"]))
-                sx2, sy2 = self._to_screen(int(parsed.args["x2"]), int(parsed.args["y2"]))
+                sx1, sy1 = self._to_screen(int(parsed.args["x1"]), int(parsed.args["y1"]), norm1000=is_norm1000)
+                sx2, sy2 = self._to_screen(int(parsed.args["x2"]), int(parsed.args["y2"]), norm1000=is_norm1000)
                 self._set_status("Dragging...", f"({sx1},{sy1}) → ({sx2},{sy2})", "#38bdf8")
                 await self._smooth_drag(sx1, sy1, sx2, sy2)
                 results.append(f"{resolved} (ok)")
@@ -969,11 +1025,16 @@ class SkyPilotApp:
                 continue
 
             if verb in ("click", "double", "move"):
-                sx, sy = self._to_screen(int(parsed.args["x"]), int(parsed.args["y"]))
+                sx, sy = self._to_screen(int(parsed.args["x"]), int(parsed.args["y"]), norm1000=is_norm1000)
                 self._set_status(f"{verb.title()} {label or f'({sx},{sy})'}", f"→ {resolved}", "#38bdf8")
                 await self._smooth_move_screen(sx, sy)
                 if verb in ("click", "double"):
                     self._ui(lambda x=sx, y=sy, lb=label: self.overlay.flash_click(x, y, lb))
+                    # Convert screen coords back to frame coords so Executor clicks exact target
+                    if is_norm1000 and frame and frame.width and frame.height:
+                        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+                        parsed.args["x"] = int(round((sx / sw) * frame.width))
+                        parsed.args["y"] = int(round((sy / sh) * frame.height))
                     res = await self.executor.execute(parsed, frame)
                     if res.error:
                         results.append(f"{resolved} (error: {res.error})")
@@ -991,7 +1052,8 @@ class SkyPilotApp:
             frame = self._latest_frame()
 
         _log(f"ACT results={results!r}")
-        return {"results": results}
+        await self._push_frame_now()
+        return {"results": results, "pending_tasks": self.memory.pending_digest()}
 
     async def _handle_draw(self, lines: list[str]) -> dict[str, Any]:
         for raw in lines:
@@ -1038,6 +1100,13 @@ class SkyPilotApp:
         try:
             if name == "act":
                 result = await self._handle_act(list(args.get("lines") or []))
+            elif name == "windows_feature":
+                feat = str(args.get("feature") or "")
+                val = str(args.get("value") or "")
+                self._set_status(f"Windows: {feat}", "Instant OS action", "#38bdf8")
+                result = await asyncio.to_thread(run_windows_feature, feat, val)
+                await self._push_frame_now()
+                result["pending_tasks"] = self.memory.pending_digest()
             elif name == "find":
                 target = str(args.get("target") or "")
                 found = await self.resolver.find(target)
@@ -1067,20 +1136,27 @@ class SkyPilotApp:
                 app = str(args.get("app") or "")
                 title = str(args.get("title") or "")
                 step = str(args.get("step") or "")
+                steps = args.get("steps") if isinstance(args.get("steps"), list) else None
+                completed_step = str(args.get("completed_step") or "")
                 status = str(args.get("status") or "")
                 if op == "start":
-                    result = {"ok": True, "task": self.memory.start(app, title, step)}
+                    result = {"ok": True, "task": self.memory.start(app, title, step, steps=steps)}
                 elif op == "update":
-                    result = {"ok": True, "task": self.memory.update(app, step=step, status=status, title=title)}
+                    result = {
+                        "ok": True,
+                        "task": self.memory.update(
+                            app, step=step, status=status, title=title, completed_step=completed_step, remaining_steps=steps
+                        ),
+                    }
                 elif op == "switch":
-                    result = {"ok": True, "task": self.memory.switch_to(app), "all_active": self.memory.active_list()}
+                    result = {"ok": True, "task": self.memory.switch_to(app), "pending_tasks": self.memory.pending_digest()}
                 elif op == "done":
-                    result = {"ok": True, "task": self.memory.mark_done(app)}
+                    result = {"ok": True, "task": self.memory.mark_done(app), "pending_tasks": self.memory.pending_digest()}
                 elif op == "clear":
                     self.memory.clear_all()
                     result = {"ok": True}
                 else:
-                    result = {"tasks": self.memory.active_list()}
+                    result = {"tasks": self.memory.active_list(), "pending_tasks": self.memory.pending_digest()}
                 self._refresh_tasks_ui()
             elif name == "organize_folder":
                 folder = str(args.get("folder") or "Downloads")
@@ -1267,10 +1343,20 @@ class SkyPilotApp:
 
 
 def main() -> None:
-    app_name = os.environ.get("SKYPILOT_NAME", "SkyPilot")
-    live_spec = os.environ.get("FREEFALL_HUD_LIVE", "gemini-live:gemini-4-live")
-    grounder_spec = os.environ.get("FREEFALL_HUD_GROUNDER", "gemini:gemini-3.1-flash-lite")
-    mouse_speed = os.environ.get("SKYPILOT_SPEED", "normal").lower()
+    # Load GUI JSON settings (auto-migrates model-config.ps1 if present)
+    settings = load_settings()
+    if not has_valid_key(settings):
+        # First-run friendly Setup Wizard for non-technical users (zero PowerShell needed!)
+        saved = open_settings_dialog(None)
+        if not saved:
+            return
+        settings = saved
+    apply_settings_to_env(settings)
+
+    app_name = os.environ.get("SKYPILOT_NAME", settings.get("app_name", "SkyPilot"))
+    live_spec = os.environ.get("FREEFALL_HUD_LIVE", settings.get("live_model", "gemini-live:gemini-4-live"))
+    grounder_spec = os.environ.get("FREEFALL_HUD_GROUNDER", settings.get("grounder_model", "gemini:gemini-3.1-flash-lite"))
+    mouse_speed = os.environ.get("SKYPILOT_SPEED", settings.get("mouse_speed", "normal")).lower()
     safe_confirm = os.environ.get("SKYPILOT_CONFIRM", "1") != "0"
     app = SkyPilotApp(
         app_name=app_name,
