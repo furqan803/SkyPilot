@@ -46,6 +46,7 @@ from freefall.types import Frame, ToolSpec
 
 from .memory import TaskMemory
 from .overlay import ScreenOverlay
+from .popup import open_output_popup
 from .safety import detect_sensitive_action, frame_to_screen, normalize_command_line
 from .windows_control import SPEED_PROFILES, WIN_APP_ALIASES, enum_visible_windows, focus_hwnd, get_cursor_pos
 
@@ -122,8 +123,21 @@ SKYPILOT_TOOLS = [
     ),
     ToolSpec(
         "say",
-        "Show a short message or answer card on screen.",
+        "Show a short 1-sentence status message on screen.",
         {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    ),
+    ToolSpec(
+        "show_output",
+        "Open a dedicated copyable popup window whenever the user asks for a summary, script, code, outline, email draft, or structured notes so they can easily read, copy, or save the full text.",
+        {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Short descriptive title for the popup header"},
+                "content": {"type": "string", "description": "The full summary, script, or code text"},
+                "kind": {"type": "string", "enum": ["summary", "script", "code", "notes"]},
+            },
+            "required": ["title", "content"],
+        },
     ),
     ToolSpec(
         "draw",
@@ -158,6 +172,8 @@ Core rules:
    - When returning to an app ("go back to CapCut"), ALWAYS call `switch_window("CapCut")` and continue right where you left off.
 6. SAFETY & SENSITIVE ACTIONS:
    - Before any payment, purchase, checkout, deleting files, sending messages/emails, submitting forms, logins/passwords, or closing unsaved work, ALWAYS call `confirm(action="...")` first and wait for user approval.
+7. SUMMARIES & SCRIPTS (DEDICATED POPUP WINDOW):
+   - Whenever the user asks for a summary, video/presentation script, code snippet, email draft, or detailed notes, ALWAYS call `show_output(title="...", content="...", kind="summary"|"script"|"code"|"notes")` so it opens in a dedicated popup window with a one-click Copy button, and give only a brief 1-sentence spoken confirmation ("I've opened the script in a popup window for you to copy.").
 
 Currently saved tasks:
 {tasks_summary}
@@ -887,6 +903,13 @@ class SkyPilotApp:
                 self._set_status(self.app_name, msg[:75], "#22c55e")
                 self._ui(lambda m=msg: self.overlay.draw_answer(m))
                 result = {"ok": True}
+            elif name == "show_output":
+                title = str(args.get("title") or "SkyPilot Output")
+                content = str(args.get("content") or "")
+                kind = str(args.get("kind") or "summary")
+                self._set_status(f"Opened {kind}: {title[:36]}", "Dedicated copyable popup window open", "#22c55e")
+                self._ui(lambda t=title, c=content, k=kind: open_output_popup(self.root, t, c, k))
+                result = {"ok": True, "popup_opened": True, "chars": len(content)}
             elif name == "draw":
                 result = await self._handle_draw(list(args.get("lines") or []))
             else:

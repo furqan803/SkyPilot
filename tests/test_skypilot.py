@@ -88,5 +88,38 @@ class TestWindowsControl(unittest.TestCase):
         self.assertIsInstance(wins, list)
 
 
+class TestPopupAndMCPIntegration(unittest.TestCase):
+    def test_popup_styles_cover_summary_and_script(self):
+        from skypilot.popup import KIND_STYLES
+
+        for kind in ("summary", "script", "code", "notes"):
+            self.assertIn(kind, KIND_STYLES)
+            self.assertIn("badge", KIND_STYLES[kind])
+            self.assertIn("color", KIND_STYLES[kind])
+
+    def test_app_exposes_show_output_tool(self):
+        from skypilot.app import SKYPILOT_TOOLS
+
+        names = {t.name for t in SKYPILOT_TOOLS}
+        self.assertIn("show_output", names)
+        self.assertIn("switch_window", names)
+        self.assertIn("task", names)
+        self.assertIn("confirm", names)
+
+    def test_mcp_server_registers_all_skydive_tools(self):
+        from skypilot.mcp_server import mcp
+
+        tool_names = set(mcp._tool_manager._tools.keys())
+        expected = {
+            "skypilot_launch_realtime_hud",
+            "skypilot_capture_screen",
+            "skypilot_navigate_os",
+            "skypilot_windows",
+            "skypilot_tasks",
+            "skypilot_show_popup",
+        }
+        self.assertTrue(expected.issubset(tool_names), f"Missing MCP tools: {expected - tool_names}")
+
+
 if __name__ == "__main__":
     unittest.main()
