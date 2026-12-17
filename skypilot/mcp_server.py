@@ -43,11 +43,13 @@ from freefall.live.resolve import ProviderGrounder, Resolver
 from freefall.types import Frame
 
 from .memory import TaskMemory
-from .safety import detect_sensitive_action, frame_to_screen, normalize_command_line
+from .organizer import organize_folder, undo_last_organize
+from .safety import detect_hard_blocked_action, detect_sensitive_action, frame_to_screen, normalize_command_line
 from .windows_control import WIN_APP_ALIASES, enum_visible_windows, focus_hwnd, get_cursor_pos
 
 DATA_DIR = os.environ.get("SKYPILOT_DATA_DIR") or os.path.join(os.path.expanduser("~"), ".config", "freefall")
 TASKS_PATH = os.path.join(DATA_DIR, "tasks.json")
+UNDO_ORG_PATH = os.path.join(DATA_DIR, "last_organize_undo.json")
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 mcp = FastMCP("skypilot-realtime")
@@ -217,6 +219,11 @@ async def skypilot_navigate_os(lines: list[str], confirm_sensitive: bool = False
     sw, sh = int(display.width_pt), int(display.height_pt)
 
     for raw in lines:
+        hard_err = detect_hard_blocked_action(raw)
+        if hard_err:
+            results.append(f"{raw} (blocked: {hard_err})")
+            return {"ok": False, "hard_blocked": True, "reason": hard_err, "results": results}
+
         sens = detect_sensitive_action(raw)
         if sens and not confirm_sensitive:
             results.append(f"{raw} (blocked: sensitive action '{sens}' requires explicit user confirmation)")
@@ -362,6 +369,14 @@ def skypilot_tasks(
         mem.clear_all()
         return {"ok": True}
     return {"active_tasks": mem.active_list()}
+
+
+@mcp.tool()
+def skypilot_organize_folder(folder: str = "Downloads", undo: bool = False, dry_run: bool = False) -> dict[str, Any]:
+    """Safely organize loose files in a folder (Downloads, Desktop, Documents, or path) into tidy category subfolders with full Undo support."""
+    if undo:
+        return undo_last_organize(UNDO_ORG_PATH)
+    return organize_folder(folder, undo_log_path=UNDO_ORG_PATH, dry_run=dry_run)
 
 
 @mcp.tool()

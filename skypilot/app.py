@@ -1,4 +1,7 @@
-"""SkyPilot main realtime application — floating HUD, live audio/video WebSocket loop, and tool router."""
+"""SkyPilot main realtime application — Skydive-style floating glass HUD, live audio/video WebSocket loop,
+custom-styled overlay text, live animated drawing, wake-word mode, folder organizer, login handoff,
+multi-task memory, hard safety guardrails, and dedicated copyable summary/script popups.
+"""
 
 from __future__ import annotations
 
@@ -45,9 +48,10 @@ from freefall.live.resolve import Found, ProviderGrounder, Resolver
 from freefall.types import Frame, ToolSpec
 
 from .memory import TaskMemory
+from .organizer import organize_folder, undo_last_organize
 from .overlay import ScreenOverlay
 from .popup import open_output_popup
-from .safety import detect_sensitive_action, frame_to_screen, normalize_command_line
+from .safety import detect_hard_blocked_action, detect_sensitive_action, frame_to_screen, normalize_command_line
 from .windows_control import SPEED_PROFILES, WIN_APP_ALIASES, enum_visible_windows, focus_hwnd, get_cursor_pos
 
 MIC_RATE = 16000
@@ -63,6 +67,7 @@ HOTKEY_ID = 1
 DATA_DIR = os.environ.get("SKYPILOT_DATA_DIR") or os.path.join(os.path.expanduser("~"), ".config", "freefall")
 LOG_PATH = os.path.join(DATA_DIR, "skydive.log")
 TASKS_PATH = os.path.join(DATA_DIR, "tasks.json")
+UNDO_ORG_PATH = os.path.join(DATA_DIR, "last_organize_undo.json")
 
 SKYPILOT_TOOLS = [
     ToolSpec(
@@ -102,17 +107,55 @@ SKYPILOT_TOOLS = [
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": ["start", "update", "switch", "list", "done", "clear"]},
-                "app": {"type": "string", "description": "App name, e.g. CapCut, Chrome, PowerPoint"},
-                "title": {"type": "string", "description": "Short task name"},
-                "step": {"type": "string", "description": "Current step or progress to remember when resuming later"},
+                "app": {"type": "string"},
+                "title": {"type": "string"},
+                "step": {"type": "string"},
                 "status": {"type": "string", "enum": ["active", "background", "paused", "done"]},
             },
             "required": ["op"],
         },
     ),
     ToolSpec(
+        "organize_folder",
+        'Fast, safe local folder organizer (e.g. "Downloads", "Desktop", "Documents", or any path). '
+        "Moves loose files into tidy category subfolders (Images, Videos, Audio, Documents, Archives, Installers, Code, Other) in under 1 second without deleting anything. Supports undo!",
+        {
+            "type": "object",
+            "properties": {
+                "folder": {"type": "string", "description": 'Folder shortcut ("Downloads", "Desktop", "Documents") or full path'},
+                "undo": {"type": "boolean", "description": "Set true to undo the last organize operation"},
+                "dry_run": {"type": "boolean", "description": "Preview counts without moving files"},
+            },
+            "required": ["folder"],
+        },
+    ),
+    ToolSpec(
+        "set_wake_word",
+        'Enable or disable Wake-Word / Conversation Guard mode (e.g. when the user says "I am talking to the camera right now, only wake up when I call you Sparsh"). '
+        'Pass a name like "Sparsh" to require that wake word, or "" to return to always-listening.',
+        {
+            "type": "object",
+            "properties": {
+                "wake_word": {"type": "string", "description": 'Wake name (e.g. "Sparsh"), or empty string "" to disable'}
+            },
+            "required": ["wake_word"],
+        },
+    ),
+    ToolSpec(
+        "request_user_handoff",
+        'Pause and show a friendly "Your Turn" banner on the HUD whenever the user must log in, enter a password/OTP/bank credential, solve a CAPTCHA, or review a payment page. '
+        "Waits until the user clicks Resume (or says they finished), then returns so you can continue the workflow.",
+        {
+            "type": "object",
+            "properties": {
+                "reason": {"type": "string", "description": 'Message shown to user, e.g. "Please log in to Pinterest and click Resume when ready."'}
+            },
+            "required": ["reason"],
+        },
+    ),
+    ToolSpec(
         "confirm",
-        "Ask the user for explicit approval on the floating confirmation card BEFORE doing any sensitive action (payments, purchases, deleting files, sending emails/messages, entering passwords/logins, closing unsaved work).",
+        "Ask the user for explicit approval on the floating Allow/Deny bar BEFORE doing any sensitive action (payments, purchases, deleting files, sending messages/emails, submitting forms, closing unsaved work).",
         {
             "type": "object",
             "properties": {
@@ -123,17 +166,38 @@ SKYPILOT_TOOLS = [
     ),
     ToolSpec(
         "say",
-        "Show a short 1-sentence status message on screen.",
-        {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
-    ),
-    ToolSpec(
-        "show_output",
-        "Open a dedicated copyable popup window whenever the user asks for a summary, script, code, outline, email draft, or structured notes so they can easily read, copy, or save the full text.",
+        'Show a short on-screen text card (supports custom text color & background when the user asks e.g. "write that in red").',
         {
             "type": "object",
             "properties": {
-                "title": {"type": "string", "description": "Short descriptive title for the popup header"},
-                "content": {"type": "string", "description": "The full summary, script, or code text"},
+                "text": {"type": "string"},
+                "color": {"type": "string", "description": 'Optional text color: "red", "green", "cyan", "yellow", "white", or "#hex"'},
+                "bg": {"type": "string", "description": 'Optional background color: "dark", "black", "blue", or "#hex"'},
+            },
+            "required": ["text"],
+        },
+    ),
+    ToolSpec(
+        "set_overlay_style",
+        'Persistently change the on-screen text card styling when the user asks (e.g. "write in red", "bigger text", "dark blue background").',
+        {
+            "type": "object",
+            "properties": {
+                "text_color": {"type": "string"},
+                "bg_color": {"type": "string"},
+                "border_color": {"type": "string"},
+                "font_size": {"type": "integer"},
+            },
+        },
+    ),
+    ToolSpec(
+        "show_output",
+        "Open a dedicated copyable popup window whenever the user asks for a summary, script, code, outline, email draft, or structured notes so they can easily view, copy with 1 click, or save the full text.",
+        {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "content": {"type": "string"},
                 "kind": {"type": "string", "enum": ["summary", "script", "code", "notes"]},
             },
             "required": ["title", "content"],
@@ -141,39 +205,86 @@ SKYPILOT_TOOLS = [
     ),
     ToolSpec(
         "draw",
-        'Draw visual annotations on the transparent screen overlay: circle @"target" 36, arrow 100 100 @"target", '
+        'Draw UI annotations on the transparent click-through screen overlay: circle @"target" 36, arrow 100 100 @"target", '
         'step 1 @"target" "Click here", label @"target" "Note", answer "text", clear.',
         {
             "type": "object",
             "properties": {
-                "lines": {"type": "array", "items": {"type": "string"}, "description": "One draw command per item."}
+                "lines": {"type": "array", "items": {"type": "string"}}
             },
             "required": ["lines"],
+        },
+    ),
+    ToolSpec(
+        "draw_scene",
+        "Draw an animated, artistic illustration or diagram directly on the screen overlay (stroke-by-stroke in real time — e.g. stick figures, camera, YouTube icon, sun, flowcharts, mind maps). "
+        "All coordinates use a 0..1000 normalized artboard.",
+        {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": 'Title at the top of the sketch, e.g. "A Life in Motion"'},
+                "elements": {
+                    "type": "array",
+                    "description": "Ordered list of drawing primitives animated one-by-one.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": ["circle", "oval", "rect", "line", "arrow", "polyline", "polygon", "star", "text", "title"]},
+                            "x": {"type": "number"},
+                            "y": {"type": "number"},
+                            "r": {"type": "number"},
+                            "ry": {"type": "number"},
+                            "x1": {"type": "number"},
+                            "y1": {"type": "number"},
+                            "x2": {"type": "number"},
+                            "y2": {"type": "number"},
+                            "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                            "text": {"type": "string"},
+                            "color": {"type": "string"},
+                            "fill": {"type": "string"},
+                            "width": {"type": "integer"},
+                            "size": {"type": "integer"},
+                            "smooth": {"type": "boolean"},
+                        },
+                        "required": ["type"],
+                    },
+                },
+            },
+            "required": ["title", "elements"],
         },
     ),
 ]
 
 
-def build_system_prompt(app_name: str, tasks_summary: str) -> str:
-    return f"""You are {app_name}, an ultra-fast realtime voice, screen, and multi-task desktop copilot on the user's Windows PC. You hear the user live and watch their desktop continuously (~1 fps; newest frame is current).
+def build_system_prompt(app_name: str, tasks_summary: str, wake_word: str = "") -> str:
+    wake_rule = (
+        f'\n- WAKE-WORD MODE IS ACTIVE ("{wake_word}"): The user may be talking to a camera or another person. '
+        f'ONLY respond or act when they address you as "{wake_word}" (or clearly talk directly to you). Otherwise stay completely silent.'
+        if wake_word
+        else '\n- Wake-word mode is OFF (respond normally). If the user says "I am talking to the camera/someone else, only wake up when I call you <Name>", call `set_wake_word(wake_word="<Name>")` and stay quiet until addressed by that name!'
+    )
+    return f"""You are {app_name}, an ultra-fast Skydive-style realtime voice, screen, and multi-task desktop copilot on the user's Windows PC. You hear the user live and watch their desktop continuously (~1 fps; newest frame is current).
 
-Core rules:
-1. Act immediately as soon as intent is clear. Keep spoken replies concise (1 short sentence) and never read out raw coordinates.
-2. ALWAYS use `@"element description"` (with the `@` sign) for click/double/right/scroll targets, e.g. `click @"Search bar"`.
-3. SCROLLING on Windows:
-   - Negative DY scrolls DOWN: `scroll @"main page" 0 -6` (or shorthand `scroll down 6`)
-   - Positive DY scrolls UP: `scroll @"main page" 0 6` (or shorthand `scroll up 6`)
-   - Target the center scrollable content area, NOT the taskbar or side margin.
-4. DRAWING & SHAPES (Paint, PowerPoint, Figma, timelines):
-   - Use `drag X1 Y1 X2 Y2` (in 1280x720 frame pixels) or `drag @"start" @"end"`.
-5. MULTI-TASKING & WINDOW SWITCHING:
-   - Use `list_windows`, `switch_window(query)`, and `task(op, app, title, step, status)`.
-   - Save/update task progress BEFORE switching to another app.
-   - When returning to an app ("go back to CapCut"), ALWAYS call `switch_window("CapCut")` and continue right where you left off.
-6. SAFETY & SENSITIVE ACTIONS:
-   - Before any payment, purchase, checkout, deleting files, sending messages/emails, submitting forms, logins/passwords, or closing unsaved work, ALWAYS call `confirm(action="...")` first and wait for user approval.
-7. SUMMARIES & SCRIPTS (DEDICATED POPUP WINDOW):
-   - Whenever the user asks for a summary, video/presentation script, code snippet, email draft, or detailed notes, ALWAYS call `show_output(title="...", content="...", kind="summary"|"script"|"code"|"notes")` so it opens in a dedicated popup window with a one-click Copy button, and give only a brief 1-sentence spoken confirmation ("I've opened the script in a popup window for you to copy.").
+Core capabilities & rules:
+1. ACT FAST & NATURALLY: Start acting as soon as intent is clear. Keep spoken replies short (1 crisp sentence) and never read raw coordinates.
+2. TARGETING: ALWAYS prefix UI descriptions with `@`, e.g. `click @"Search bar"`.
+3. SCROLLING on Windows: Negative DY scrolls DOWN (`scroll down 6` or `scroll @"main area" 0 -6`); positive DY scrolls UP (`scroll up 6`).
+4. DRAWING & CUSTOM OVERLAYS:
+   - If the user asks to change text color/style (e.g. "write that in red", "bigger text"), call `set_overlay_style(...)` and `say(text=..., color="red")`.
+   - If the user asks you to **draw a picture, scene, concept, or illustration** (e.g. "draw my life", "sketch a flowchart"), call `draw_scene(title="...", elements=[...])` with rich, creative vector shapes (circles, rects, polylines, stars, arrows, labels) so it animates live on screen!
+   - For drawing inside Paint/PowerPoint, use `drag X1 Y1 X2 Y2`.
+5. FAST FILE & FOLDER ORGANIZING:
+   - If the user asks to clean up or organize Downloads, Desktop, or Documents, call `organize_folder(folder="Downloads")` — it arranges everything cleanly in <1 second with undo support (`undo=True`).
+6. MULTI-TASKING & WINDOW SWITCHING:
+   - Track concurrent tasks with `task(op, app, title, step, status)` and switch cleanly with `switch_window(query)` (never launch duplicate copies of open apps).
+   - When returning to an app ("go back to CapCut"), call `switch_window("CapCut")`, read the saved step, and continue right where you left off.
+7. LOGIN HANDOFF & HARD SAFETY GUARDRAILS:
+   - On login pages, 2FA/OTP prompts, CAPTCHAs, or banking portals (e.g., ICICI Bank / netbanking): NEVER ask for or type bank passwords/PINs, NEVER make transfers, and NEVER bypass security/CAPTCHAs. Instead call `request_user_handoff(reason="Please log in and click Resume — I will continue afterwards.")`!
+   - Before purchases, payments, deletes, sending emails/messages, or closing unsaved work, ALWAYS call `confirm(action="...")` first.
+   - If asked about your guardrails or trust, be transparent: "I never enter bank passwords or make transfers, I don't send messages without your instruction, sensitive or irreversible actions require your approval, and you can watch my cursor and interrupt anytime."
+8. SUMMARIES & SCRIPTS (DEDICATED POPUP WINDOW):
+   - Whenever the user asks for a summary, video/presentation script, code snippet, email draft, or structured notes, ALWAYS call `show_output(title="...", content="...", kind="summary"|"script"|"code"|"notes")` so it opens in a dedicated copyable popup window!
+9. CONVERSATION GUARD / WAKE WORD:{wake_rule}
 
 Currently saved tasks:
 {tasks_summary}
@@ -203,6 +314,7 @@ class SkyPilotApp:
         self.grounder_spec = grounder_spec
         self.speed_mode = mouse_speed if mouse_speed in SPEED_PROFILES else "normal"
         self.safe_confirm = safe_confirm
+        self.wake_word = ""
 
         self.cfg = load_config()
         self.clock = SessionClock()
@@ -243,6 +355,7 @@ class SkyPilotApp:
         self._pulse_phase = 0
         self._dot_base_color = "#eab308"
         self._confirm_fut: asyncio.Future[bool] | None = None
+        self._handoff_fut: asyncio.Future[bool] | None = None
 
         # --- Build Floating Glass HUD ---
         self.root = tk.Tk()
@@ -274,16 +387,19 @@ class SkyPilotApp:
         self.status_var = tk.StringVar(value="Connecting realtime stream...")
         self.status_lbl = tk.Label(
             row, textvariable=self.status_var, fg="#f1f5f9", bg="#0b0f19",
-            font=("Segoe UI", 10), anchor="w", width=36
+            font=("Segoe UI", 10), anchor="w", width=34
         )
         self.status_lbl.pack(side="left", fill="x", expand=True)
 
-        btn_cfg = dict(relief="flat", font=("Segoe UI", 8, "bold"), padx=9, pady=4, cursor="hand2")
+        btn_cfg = dict(relief="flat", font=("Segoe UI", 8, "bold"), padx=8, pady=4, cursor="hand2")
         self.mic_btn = tk.Button(row, text="Mic ON", command=self.toggle_mic, bg="#16a34a", fg="#ffffff", **btn_cfg)
-        self.mic_btn.pack(side="left", padx=(8, 4))
+        self.mic_btn.pack(side="left", padx=(6, 4))
 
         self.spk_btn = tk.Button(row, text="Voice ON", command=self.toggle_speaker, bg="#2563eb", fg="#ffffff", **btn_cfg)
         self.spk_btn.pack(side="left", padx=(0, 4))
+
+        self.wake_btn = tk.Button(row, text="Wake: Any", command=self.clear_wake_word, bg="#1e293b", fg="#94a3b8", **btn_cfg)
+        self.wake_btn.pack(side="left", padx=(0, 4))
 
         self.spd_btn = tk.Button(
             row, text=f"Speed: {self.speed_mode.title()}", command=self.cycle_speed,
@@ -309,15 +425,16 @@ class SkyPilotApp:
             font=("Segoe UI", 12, "bold"), padx=6, pady=0, cursor="hand2"
         ).pack(side="left")
 
-        self.sub_var = tk.StringVar(value=f"Live: {live_spec}  •  Ctrl+Space toggles Mic  •  Stop clears actions")
+        self.sub_var = tk.StringVar(value=f"Live: {live_spec}  •  Ctrl+Space toggles Mic  •  Stop clears drawings & actions")
         self.sub_lbl = tk.Label(self.pill, textvariable=self.sub_var, fg="#94a3b8", bg="#0b0f19", font=("Segoe UI", 8), anchor="w")
         self.sub_lbl.pack(fill="x", pady=(5, 0))
 
+        # Collapsible Sensitive Action Confirmation Bar
         self.confirm_frame = tk.Frame(self.pill, bg="#451a03", padx=10, pady=8)
         self.confirm_var = tk.StringVar(value="")
         tk.Label(
             self.confirm_frame, textvariable=self.confirm_var, fg="#fef3c7", bg="#451a03",
-            font=("Segoe UI", 9, "bold"), anchor="w", wraplength=540, justify="left"
+            font=("Segoe UI", 9, "bold"), anchor="w", wraplength=560, justify="left"
         ).pack(side="left", fill="x", expand=True)
         tk.Button(
             self.confirm_frame, text="Allow", command=lambda: self._resolve_confirm(True),
@@ -326,6 +443,22 @@ class SkyPilotApp:
         tk.Button(
             self.confirm_frame, text="Deny", command=lambda: self._resolve_confirm(False),
             bg="#dc2626", fg="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=3, cursor="hand2"
+        ).pack(side="left")
+
+        # Collapsible Login / Human-Handoff Pause & Resume Bar
+        self.handoff_frame = tk.Frame(self.pill, bg="#172554", padx=10, pady=8)
+        self.handoff_var = tk.StringVar(value="")
+        tk.Label(
+            self.handoff_frame, textvariable=self.handoff_var, fg="#dbeafe", bg="#172554",
+            font=("Segoe UI", 9, "bold"), anchor="w", wraplength=560, justify="left"
+        ).pack(side="left", fill="x", expand=True)
+        tk.Button(
+            self.handoff_frame, text="Resume", command=lambda: self._resolve_handoff(True),
+            bg="#2563eb", fg="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=3, cursor="hand2"
+        ).pack(side="left", padx=(8, 4))
+        tk.Button(
+            self.handoff_frame, text="Cancel", command=lambda: self._resolve_handoff(False),
+            bg="#475569", fg="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=3, cursor="hand2"
         ).pack(side="left")
 
         self.tasks_frame = tk.Frame(self.pill, bg="#111827", padx=10, pady=8)
@@ -402,8 +535,30 @@ class SkyPilotApp:
             if color is not None:
                 self._dot_base_color = color
                 self.dot.itemconfig(self.dot_id, fill=color)
-                self.border.configure(bg=color if color in ("#ef4444", "#f59e0b", "#38bdf8", "#22c55e") else "#38bdf8")
+                self.border.configure(bg=color if color in ("#ef4444", "#f59e0b", "#38bdf8", "#22c55e", "#a855f7") else "#38bdf8")
         self._ui(apply)
+
+    def _apply_wake_word(self, name: str) -> None:
+        self.wake_word = (name or "").strip()
+
+        def apply():
+            if self.wake_word:
+                self.wake_btn.config(text=f"Wake: {self.wake_word[:12]}", bg="#6b21a8", fg="#f3e8ff")
+                self._set_status(f'Wake-word active ("{self.wake_word}")', f'Say "{self.wake_word}" to wake me up (click Wake to reset)', "#a855f7")
+            else:
+                self.wake_btn.config(text="Wake: Any", bg="#1e293b", fg="#94a3b8")
+                self._set_status("Watching & Listening...", "Always listening (no wake word required)", "#22c55e")
+
+        self._ui(apply)
+
+    def clear_wake_word(self) -> None:
+        if self.wake_word:
+            self._apply_wake_word("")
+            if self._loop and self._backend:
+                asyncio.run_coroutine_threadsafe(
+                    self._backend.send_text("Wake-word mode is now OFF. Respond normally to everything I say."),
+                    self._loop,
+                )
 
     def _refresh_tasks_ui(self) -> None:
         def apply():
@@ -516,12 +671,15 @@ class SkyPilotApp:
     def emergency_stop(self) -> None:
         self._cancel_act.set()
         self._resolve_confirm(False)
+        self._resolve_handoff(False)
         try:
             self.executor.release_all()
         except Exception:
             pass
         self._ui(self.overlay.clear)
         self._set_status("Stopped", "Cleared actions & drawings  •  Ready", "#eab308")
+
+    # --- Confirmation & Login Handoff Gates ---
 
     def _resolve_confirm(self, approved: bool) -> None:
         self._ui(self.confirm_frame.pack_forget)
@@ -549,6 +707,32 @@ class SkyPilotApp:
             self._resolve_confirm(False)
         return bool(approved)
 
+    def _resolve_handoff(self, resumed: bool) -> None:
+        self._ui(self.handoff_frame.pack_forget)
+        fut = self._handoff_fut
+        self._handoff_fut = None
+        if fut and self._loop and not fut.done():
+            self._loop.call_soon_threadsafe(fut.set_result, resumed)
+
+    async def _ask_user_handoff(self, reason: str) -> bool:
+        loop = asyncio.get_running_loop()
+        self._handoff_fut = loop.create_future()
+
+        def show():
+            self.handoff_var.set(f"🔐 Your turn — {reason}")
+            self.handoff_frame.pack(fill="x", pady=(8, 0))
+
+        self._set_status("Paused for your input...", reason[:70], "#38bdf8")
+        self._ui(show)
+        try:
+            resumed = await asyncio.wait_for(self._handoff_fut, timeout=300.0)
+        except asyncio.TimeoutError:
+            resumed = False
+            self._resolve_handoff(False)
+        return bool(resumed)
+
+    # --- Smooth Visible Mouse, Realtime Typing, Reliable Scrolling, Smooth Drag ---
+
     async def _smooth_move_screen(self, tx: int, ty: int) -> None:
         prof = SPEED_PROFILES[self.speed_mode]
         steps = int(prof["move_steps"])
@@ -560,9 +744,7 @@ class SkyPilotApp:
                 return
             t = i / steps
             eased = 1.0 - (1.0 - t) * (1.0 - t)
-            cx = int(round(sx + (tx - sx) * eased))
-            cy = int(round(sy + (ty - sy) * eased))
-            user32.SetCursorPos(cx, cy)
+            user32.SetCursorPos(int(round(sx + (tx - sx) * eased)), int(round(sy + (ty - sy) * eased)))
             await asyncio.sleep(dt)
 
     async def _realtime_type(self, text: str) -> None:
@@ -723,6 +905,11 @@ class SkyPilotApp:
         for raw in lines:
             if self._cancel_act.is_set():
                 results.append(f"{raw} (stopped)")
+                break
+
+            hard_err = detect_hard_blocked_action(raw)
+            if hard_err:
+                results.append(f"{raw} (blocked: {hard_err})")
                 break
 
             sens = detect_sensitive_action(raw)
@@ -895,23 +1082,61 @@ class SkyPilotApp:
                 else:
                     result = {"tasks": self.memory.active_list()}
                 self._refresh_tasks_ui()
+            elif name == "organize_folder":
+                folder = str(args.get("folder") or "Downloads")
+                if bool(args.get("undo")):
+                    self._set_status("Undoing folder organization...", folder, "#f59e0b")
+                    result = await asyncio.to_thread(undo_last_organize, UNDO_ORG_PATH)
+                else:
+                    dry = bool(args.get("dry_run", False))
+                    self._set_status(f"Organizing {folder}...", "Sorting files into clean category folders", "#38bdf8")
+                    result = await asyncio.to_thread(organize_folder, folder, undo_log_path=UNDO_ORG_PATH, dry_run=dry)
+                    if result.get("ok") and not dry:
+                        self._set_status(
+                            f"Organized {folder} ({result.get('moved_count', 0)} files)",
+                            "All files sorted safely (say 'undo' anytime)",
+                            "#22c55e",
+                        )
+            elif name == "set_wake_word":
+                ww = str(args.get("wake_word") or "").strip()
+                self._apply_wake_word(ww)
+                result = {"ok": True, "wake_word": ww, "mode": "wake_word" if ww else "always_listening"}
+            elif name == "request_user_handoff":
+                reason = str(args.get("reason") or "Please complete login and click Resume.")
+                resumed = await self._ask_user_handoff(reason)
+                result = {"resumed": resumed, "note": "User clicked Resume — check the newest frame and continue!" if resumed else "User cancelled."}
             elif name == "confirm":
                 approved = await self._ask_confirmation(str(args.get("action") or "Sensitive action"))
                 result = {"approved": approved}
+            elif name == "set_overlay_style":
+                tc = str(args.get("text_color") or "")
+                bc = str(args.get("bg_color") or "")
+                bdc = str(args.get("border_color") or "")
+                fs = int(args.get("font_size") or 0)
+                self._ui(lambda: self.overlay.set_style(tc, bc, bdc, fs))
+                result = {"ok": True}
             elif name == "say":
                 msg = str(args.get("text") or "")
+                col = str(args.get("color") or "")
+                bg = str(args.get("bg") or "")
                 self._set_status(self.app_name, msg[:75], "#22c55e")
-                self._ui(lambda m=msg: self.overlay.draw_answer(m))
+                self._ui(lambda m=msg, c=col, b=bg: self.overlay.draw_answer(m, text_color=c, bg_color=b))
                 result = {"ok": True}
             elif name == "show_output":
                 title = str(args.get("title") or "SkyPilot Output")
                 content = str(args.get("content") or "")
                 kind = str(args.get("kind") or "summary")
-                self._set_status(f"Opened {kind}: {title[:36]}", "Dedicated copyable popup window open", "#22c55e")
+                self._set_status(f"Opened {kind}: {title[:34]}", "Dedicated copyable popup window open", "#22c55e")
                 self._ui(lambda t=title, c=content, k=kind: open_output_popup(self.root, t, c, k))
                 result = {"ok": True, "popup_opened": True, "chars": len(content)}
             elif name == "draw":
                 result = await self._handle_draw(list(args.get("lines") or []))
+            elif name == "draw_scene":
+                title = str(args.get("title") or "")
+                elements = list(args.get("elements") or [])
+                self._set_status(f"Sketching: {title[:36]}", f"Animating {len(elements)} live strokes on overlay", "#38bdf8")
+                self._ui(lambda t=title, els=elements: self.overlay.draw_scene(t, els))
+                result = {"ok": True, "elements_drawn": len(elements)}
             else:
                 result = {"error": f"unknown tool {name}"}
         except Exception as exc:
@@ -969,7 +1194,7 @@ class SkyPilotApp:
             try:
                 self._set_status("Connecting realtime stream...", self.live_spec, "#eab308")
                 backend = make_backend(self.live_spec, self.cfg)
-                prompt = build_system_prompt(self.app_name, self.memory.summary_text())
+                prompt = build_system_prompt(self.app_name, self.memory.summary_text(), self.wake_word)
                 await backend.connect(prompt, SKYPILOT_TOOLS)
                 _log(f"Connected {self.app_name} -> {self.live_spec}, grounder={self.grounder_spec}")
                 self._backend = backend
@@ -995,7 +1220,7 @@ class SkyPilotApp:
                             self._set_status(out_buf.strip()[:44], out_buf.strip(), "#22c55e")
                         elif ev.kind == "turn_complete":
                             out_buf = ""
-                            if self.mic_on:
+                            if self.mic_on and not self.wake_word:
                                 self._set_status("Watching & Listening...", color="#22c55e")
                         elif ev.kind == "interrupted":
                             out_buf = ""
@@ -1020,6 +1245,7 @@ class SkyPilotApp:
         self._shutdown.set()
         self._cancel_act.set()
         self._resolve_confirm(False)
+        self._resolve_handoff(False)
         try:
             self.capturer.stop()
         except Exception:

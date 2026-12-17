@@ -101,10 +101,58 @@ class TestPopupAndMCPIntegration(unittest.TestCase):
         from skypilot.app import SKYPILOT_TOOLS
 
         names = {t.name for t in SKYPILOT_TOOLS}
-        self.assertIn("show_output", names)
-        self.assertIn("switch_window", names)
-        self.assertIn("task", names)
-        self.assertIn("confirm", names)
+        for expected in (
+            "show_output",
+            "switch_window",
+            "task",
+            "confirm",
+            "organize_folder",
+            "set_wake_word",
+            "request_user_handoff",
+            "set_overlay_style",
+            "draw_scene",
+        ):
+            self.assertIn(expected, names)
+
+    def test_hard_guardrails_block_bank_and_captcha(self):
+        from skypilot.safety import detect_hard_blocked_action
+
+        self.assertIsNotNone(detect_hard_blocked_action('type "my bank password"'))
+        self.assertIsNotNone(detect_hard_blocked_action("execute bank transfer"))
+        self.assertIsNotNone(detect_hard_blocked_action("bypass captcha"))
+        self.assertIsNone(detect_hard_blocked_action('open "Chrome"'))
+
+    def test_overlay_color_resolution(self):
+        from skypilot.overlay import resolve_color
+
+        self.assertEqual(resolve_color("red", "#fff"), "#ef4444")
+        self.assertEqual(resolve_color("CYAN", "#fff"), "#38bdf8")
+        self.assertEqual(resolve_color("#123456", "#fff"), "#123456")
+
+    def test_folder_organizer_and_undo(self):
+        from skypilot.organizer import organize_folder, undo_last_organize
+
+        with tempfile.TemporaryDirectory() as tmp:
+            undo_log = os.path.join(tmp, "undo.json")
+            target = os.path.join(tmp, "Downloads")
+            os.makedirs(target)
+            for fname in ("photo.png", "clip.mp4", "report.pdf", "setup.exe", "script.py"):
+                with open(os.path.join(target, fname), "w", encoding="utf-8") as f:
+                    f.write("demo")
+
+            res = organize_folder(target, undo_log_path=undo_log)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["moved_count"], 5)
+            self.assertTrue(os.path.exists(os.path.join(target, "Images", "photo.png")))
+            self.assertTrue(os.path.exists(os.path.join(target, "Videos", "clip.mp4")))
+            self.assertTrue(os.path.exists(os.path.join(target, "Documents", "report.pdf")))
+            self.assertTrue(os.path.exists(os.path.join(target, "Installers", "setup.exe")))
+            self.assertTrue(os.path.exists(os.path.join(target, "Code", "script.py")))
+
+            undone = undo_last_organize(undo_log)
+            self.assertTrue(undone["ok"])
+            self.assertEqual(undone["restored_count"], 5)
+            self.assertTrue(os.path.exists(os.path.join(target, "photo.png")))
 
     def test_mcp_server_registers_all_skydive_tools(self):
         from skypilot.mcp_server import mcp
@@ -116,6 +164,7 @@ class TestPopupAndMCPIntegration(unittest.TestCase):
             "skypilot_navigate_os",
             "skypilot_windows",
             "skypilot_tasks",
+            "skypilot_organize_folder",
             "skypilot_show_popup",
         }
         self.assertTrue(expected.issubset(tool_names), f"Missing MCP tools: {expected - tool_names}")

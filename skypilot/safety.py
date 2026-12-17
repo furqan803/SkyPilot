@@ -13,6 +13,25 @@ SENSITIVE_TARGET_RE = re.compile(
 
 SENSITIVE_COMBOS = frozenset({"alt+f4", "ctrl+shift+delete", "win+l", "ctrl+alt+delete"})
 
+HARD_BLOCK_RE = re.compile(
+    r"\b(bank\s*password|net\s*banking\s*pin|wire\s*transfer|bank\s*transfer|upi\s*pin|atm\s*pin|"
+    r"bypass\s*captcha|solve\s*captcha|bypass\s*security|disable\s*antivirus|format\s*c:)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_hard_blocked_action(raw_line: str) -> str | None:
+    """Hard guardrail: actions SkyPilot will NEVER perform autonomously (bank passwords/transfers,
+    bypassing CAPTCHAs/security, destructive disk formats). Always hand off to the user instead."""
+    if not raw_line:
+        return None
+    if HARD_BLOCK_RE.search(raw_line):
+        return (
+            "Hard guardrail: SkyPilot never enters bank passwords/PINs, executes bank transfers, "
+            "or bypasses security/CAPTCHAs. Please handle this step directly."
+        )
+    return None
+
 
 def detect_sensitive_action(raw_line: str) -> str | None:
     """Return a human-readable warning string if `raw_line` looks sensitive, else None."""
