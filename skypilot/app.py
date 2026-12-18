@@ -6,8 +6,10 @@ multi-task memory, hard safety guardrails, and dedicated copyable summary/script
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 from ctypes import wintypes
+import json
 import os
 import queue
 import re
@@ -17,6 +19,7 @@ import time
 import tkinter as tk
 import traceback
 from typing import Any
+import urllib.request
 
 import sounddevice as sd
 
@@ -52,7 +55,13 @@ from .organizer import organize_folder, undo_last_organize
 from .overlay import ScreenOverlay
 from .popup import open_output_popup
 from .safety import detect_hard_blocked_action, detect_sensitive_action, frame_to_screen, normalize_command_line
-from .settings_ui import apply_settings_to_env, has_valid_key, load_settings, open_settings_dialog
+from .settings_ui import (
+    apply_settings_to_env,
+    has_valid_key,
+    load_settings,
+    open_settings_dialog,
+    update_setting_field,
+)
 from .win_knowledge import WINDOWS_OS_MASTERY_GUIDE, run_windows_feature
 from .windows_control import SPEED_PROFILES, WIN_APP_ALIASES, enum_visible_windows, focus_hwnd, get_cursor_pos
 
@@ -328,12 +337,23 @@ def _send_inputs(inputs: list[INPUT]) -> None:
 
 
 class SkyPilotApp:
-    def __init__(self, app_name: str, live_spec: str, grounder_spec: str, mouse_speed: str, safe_confirm: bool):
-        self.app_name = app_name
-        self.live_spec = live_spec
-        self.grounder_spec = grounder_spec
-        self.speed_mode = mouse_speed if mouse_speed in SPEED_PROFILES else "normal"
-        self.safe_confirm = safe_confirm
+    def __init__(self, settings: dict):
+        self.settings = dict(settings)
+        apply_settings_to_env(self.settings)
+
+        self.app_name = self.settings.get("app_name") or "SkyPilot"
+        self.active_provider = (self.settings.get("active_provider") or "gemini").lower()
+        self.live_spec = os.environ.get("FREEFALL_HUD_LIVE", "gemini-live:gemini-4-live")
+        self.grounder_spec = os.environ.get("FREEFALL_HUD_GROUNDER", "gemini:gemini-3.1-flash-lite")
+        sp = (self.settings.get("mouse_speed") or "normal").lower()
+        self.speed_mode = sp if sp in SPEED_PROFILES else "normal"
+        cm = (self.settings.get("cursor_mode") or "shared").lower()
+        self.cursor_mode = cm if cm in ("shared", "follow") else "shared"
+        self.safe_confirm = bool(self.settings.get("safe_confirm", True))
+        self.perm_screen = bool(self.settings.get("perm_screen", True))
+        self.perm_mic = bool(self.settings.get("perm_mic", True))
+        self.perm_control = bool(self.settings.get("perm_control", True))
+        self.perm_files = bool(self.settings.get("perm_files", True))
         self.wake_word = ""
 
         self.cfg = load_config()
@@ -356,14 +376,16 @@ class SkyPilotApp:
         self.win_backend = WindowsBackend()
         self.executor = Executor(self.win_backend, self.clock, live=True)
 
-        grounder = ProviderGrounder(grounder_spec, self.cfg) if grounder_spec else None
+        grounder = ProviderGrounder(self.grounder_spec, self.cfg) if self.grounder_spec else None
         self.resolver = Resolver(None, grounder, self._latest_frame)
         self.refs: dict[str, Found] = {}
 
-        self.mic_on = True
+        self.mic_on = self.perm_mic
         self.speaker_on = True
         self._shutdown = threading.Event()
         self._cancel_act = threading.Event()
+        self._reconnect = threading.Event()
+        self._custom_cmd_q: queue.Queue[str] = queue.Queue(maxsize=20)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._backend = None
         self._audio_out_q: queue.Queue[bytes] = queue.Queue(maxsize=220)
@@ -427,6 +449,12 @@ class SkyPilotApp:
         )
         self.spd_btn.pack(side="left", padx=(0, 4))
 
+        self.cur_btn = tk.Button(
+            row, text=f"Cursor: {self.cursor_mode.title()}", command=self.toggle_cursor_mode,
+            bg="#1e293b", fg="#a5f3fc", **btn_cfg
+        )
+        self.cur_btn.pack(side="left", padx=(0, 4))
+
         self.tasks_btn = tk.Button(
             row, text=f"Tasks ({len(self.memory.active_list())})", command=self.toggle_tasks_drawer,
             bg="#1e293b", fg="#38bdf8", **btn_cfg
@@ -448,7 +476,7 @@ class SkyPilotApp:
             font=("Segoe UI", 12, "bold"), padx=6, pady=0, cursor="hand2"
         ).pack(side="left")
 
-        self.sub_var = tk.StringVar(value=f"Live: {live_spec}  •  Ctrl+Space toggles Mic  •  Stop clears drawings & actions")
+        self.sub_var = tk.StringVar(value=f"Provider: {self.active_provider}  •  Ctrl+Space toggles Mic  •  Stop clears actions")
         self.sub_lbl = tk.Label(self.pill, textvariable=self.sub_var, fg="#94a3b8", bg="#0b0f19", font=("Segoe UI", 8), anchor="w")
         self.sub_lbl.pack(fill="x", pady=(5, 0))
 
@@ -542,12 +570,31 @@ class SkyPilotApp:
 
     def open_settings(self) -> None:
         def on_saved(data: dict) -> None:
+            self.settings = dict(data)
+            apply_settings_to_env(self.settings)
             self.app_name = data.get("app_name") or self.app_name
+            self.active_provider = (data.get("active_provider") or "gemini").lower()
+            self.live_spec = os.environ.get("FREEFALL_HUD_LIVE", self.live_spec)
+            self.grounder_spec = os.environ.get("FREEFALL_HUD_GROUNDER", self.grounder_spec)
             self.speed_mode = data.get("mouse_speed") if data.get("mouse_speed") in SPEED_PROFILES else self.speed_mode
+            self.cursor_mode = data.get("cursor_mode") if data.get("cursor_mode") in ("shared", "follow") else self.cursor_mode
             self.safe_confirm = bool(data.get("safe_confirm", True))
+            self.perm_screen = bool(data.get("perm_screen", True))
+            self.perm_mic = bool(data.get("perm_mic", True))
+            self.perm_control = bool(data.get("perm_control", True))
+            self.perm_files = bool(data.get("perm_files", True))
+            self.cfg = load_config()
+            grounder = ProviderGrounder(self.grounder_spec, self.cfg) if self.grounder_spec else None
+            self.resolver = Resolver(None, grounder, self._latest_frame)
+
             self.brand_lbl.config(text=self.app_name)
             self.spd_btn.config(text=f"Speed: {self.speed_mode.title()}")
-            self._set_status("Settings saved", "Restart SkyPilot if you changed the live model", "#22c55e")
+            self.cur_btn.config(text=f"Cursor: {self.cursor_mode.title()}")
+            # Trigger live hot-reload of active provider/model without restarting!
+            self._reconnect.set()
+            if self._loop and self._backend:
+                asyncio.run_coroutine_threadsafe(self._backend.close(), self._loop)
+            self._set_status(f"Switched to {self.active_provider.title()}!", "Settings saved & applied live", "#22c55e")
 
         open_settings_dialog(self.root, on_saved=on_saved)
 
@@ -664,6 +711,19 @@ class SkyPilotApp:
         order = ["fast", "normal", "slow"]
         self.speed_mode = order[(order.index(self.speed_mode) + 1) % len(order)]
         self.spd_btn.config(text=f"Speed: {self.speed_mode.title()}")
+        update_setting_field("mouse_speed", self.speed_mode)
+        self._set_status(f"Speed saved: {self.speed_mode.title()}", "Persisted to settings automatically", "#38bdf8")
+
+    def toggle_cursor_mode(self) -> None:
+        self.cursor_mode = "follow" if self.cursor_mode == "shared" else "shared"
+        self.cur_btn.config(text=f"Cursor: {self.cursor_mode.title()}")
+        update_setting_field("cursor_mode", self.cursor_mode)
+        desc = (
+            "Shared: your cursor returns immediately after each click so you keep working freely"
+            if self.cursor_mode == "shared"
+            else "Follow: visible cursor glide (auto-yields if you move your mouse)"
+        )
+        self._set_status(f"Cursor mode saved: {self.cursor_mode.title()}", desc, "#38bdf8")
 
     def toggle_mic(self) -> None:
         self.mic_on = not self.mic_on
@@ -702,8 +762,13 @@ class SkyPilotApp:
         self.entry.delete(0, tk.END)
         self.input_row.pack_forget()
         self._input_visible = False
-        if self._loop and self._backend:
-            self._set_status(f'You: "{text[:42]}"', "Sent into live session...", "#38bdf8")
+        self._set_status(f'You: "{text[:42]}"', "Sent to assistant...", "#38bdf8")
+        if self.active_provider in ("custom", "openrouter"):
+            try:
+                self._custom_cmd_q.put_nowait(text)
+            except queue.Full:
+                pass
+        elif self._loop and self._backend:
             asyncio.run_coroutine_threadsafe(self._backend.send_text(text), self._loop)
 
     def emergency_stop(self) -> None:
@@ -769,21 +834,37 @@ class SkyPilotApp:
             self._resolve_handoff(False)
         return bool(resumed)
 
-    # --- Smooth Visible Mouse, Realtime Typing, Reliable Scrolling, Smooth Drag ---
+    # --- Cooperative Mouse (Shared Cursor / Auto-Yield Glide), Realtime Typing, Scrolling, Drag ---
 
-    async def _smooth_move_screen(self, tx: int, ty: int) -> None:
+    async def _smooth_move_screen(self, tx: int, ty: int) -> bool:
+        """Move cursor to (tx, ty). Returns False if user manually took over the mouse (yields control!)."""
+        user32 = ctypes.windll.user32
+        if self.cursor_mode == "shared":
+            user32.SetCursorPos(tx, ty)
+            await asyncio.sleep(0.01)
+            return True
+
         prof = SPEED_PROFILES[self.speed_mode]
         steps = int(prof["move_steps"])
         dt = float(prof["move_dt"])
         sx, sy = get_cursor_pos()
-        user32 = ctypes.windll.user32
+        expected_x, expected_y = sx, sy
         for i in range(1, steps + 1):
             if self._cancel_act.is_set():
-                return
+                return False
+            # Cooperative cursor check: if the user physically moved their mouse >22px, yield immediately!
+            cur_x, cur_y = get_cursor_pos()
+            if abs(cur_x - expected_x) > 22 or abs(cur_y - expected_y) > 22:
+                self._set_status("You took the cursor — yielded", "Move freely; speak whenever ready", "#f59e0b")
+                return False
             t = i / steps
             eased = 1.0 - (1.0 - t) * (1.0 - t)
-            user32.SetCursorPos(int(round(sx + (tx - sx) * eased)), int(round(sy + (ty - sy) * eased)))
+            nx = int(round(sx + (tx - sx) * eased))
+            ny = int(round(sy + (ty - sy) * eased))
+            user32.SetCursorPos(nx, ny)
+            expected_x, expected_y = nx, ny
             await asyncio.sleep(dt)
+        return True
 
     async def _realtime_type(self, text: str) -> None:
         dt = float(SPEED_PROFILES[self.speed_mode]["type_dt"])
@@ -804,8 +885,10 @@ class SkyPilotApp:
             await asyncio.sleep(dt)
 
     async def _smooth_scroll(self, sx: int, sy: int, dx: int, dy: int) -> None:
-        await self._smooth_move_screen(sx, sy)
-        await asyncio.sleep(0.03)
+        saved_pos = get_cursor_pos()
+        if not await self._smooth_move_screen(sx, sy):
+            return
+        await asyncio.sleep(0.025)
         direction = "down" if dy < 0 else ("up" if dy > 0 else ("right" if dx < 0 else "left"))
         self._set_status(f"Scrolling {direction}...", f"At ({sx}, {sy})", "#38bdf8")
         self._ui(lambda: self.overlay.flash_click(sx, sy, f"scroll {direction}"))
@@ -815,7 +898,7 @@ class SkyPilotApp:
             step = WHEEL_DELTA if dy > 0 else -WHEEL_DELTA
             for _ in range(ticks):
                 if self._cancel_act.is_set():
-                    return
+                    break
                 _send_inputs([_mouse_input(MOUSEEVENTF_WHEEL, data=step)])
                 await asyncio.sleep(0.015)
         if dx != 0:
@@ -823,20 +906,32 @@ class SkyPilotApp:
             step = -WHEEL_DELTA if dx > 0 else WHEEL_DELTA
             for _ in range(ticks):
                 if self._cancel_act.is_set():
-                    return
+                    break
                 _send_inputs([_mouse_input(MOUSEEVENTF_HWHEEL, data=step)])
                 await asyncio.sleep(0.015)
+        if self.cursor_mode == "shared":
+            ctypes.windll.user32.SetCursorPos(saved_pos[0], saved_pos[1])
 
     async def _smooth_drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
-        await self._smooth_move_screen(x1, y1)
+        saved_pos = get_cursor_pos()
+        if not await self._smooth_move_screen(x1, y1):
+            return
         self._ui(lambda: self.overlay.flash_click(x1, y1, "drag"))
         await asyncio.sleep(0.03)
         _send_inputs([_mouse_input(MOUSEEVENTF_LEFTDOWN)])
         await asyncio.sleep(0.03)
-        await self._smooth_move_screen(x2, y2)
+        # Drag smoothly even in shared mode so Paint/PowerPoint registers the stroke
+        prev_mode = self.cursor_mode
+        self.cursor_mode = "follow"
+        try:
+            await self._smooth_move_screen(x2, y2)
+        finally:
+            self.cursor_mode = prev_mode
         await asyncio.sleep(0.03)
         _send_inputs([_mouse_input(MOUSEEVENTF_LEFTUP)])
         self._ui(lambda: self.overlay.flash_click(x2, y2, "drop"))
+        if self.cursor_mode == "shared":
+            ctypes.windll.user32.SetCursorPos(saved_pos[0], saved_pos[1])
 
     def _hotkey_loop(self) -> None:
         user32 = ctypes.windll.user32
@@ -953,6 +1048,8 @@ class SkyPilotApp:
         return True, f"launched via Start menu: {t}"
 
     async def _handle_act(self, lines: list[str]) -> dict[str, Any]:
+        if not self.perm_control:
+            return {"results": ["blocked: Mouse & Keyboard control permission is turned OFF in Settings -> Access & Safety"]}
         self._cancel_act.clear()
         results: list[str] = []
         frame = self._latest_frame()
@@ -1027,15 +1124,19 @@ class SkyPilotApp:
             if verb in ("click", "double", "move"):
                 sx, sy = self._to_screen(int(parsed.args["x"]), int(parsed.args["y"]), norm1000=is_norm1000)
                 self._set_status(f"{verb.title()} {label or f'({sx},{sy})'}", f"→ {resolved}", "#38bdf8")
-                await self._smooth_move_screen(sx, sy)
+                saved_pos = get_cursor_pos()
+                if not await self._smooth_move_screen(sx, sy):
+                    results.append(f"{resolved} (yielded: user moved cursor)")
+                    break
                 if verb in ("click", "double"):
                     self._ui(lambda x=sx, y=sy, lb=label: self.overlay.flash_click(x, y, lb))
-                    # Convert screen coords back to frame coords so Executor clicks exact target
                     if is_norm1000 and frame and frame.width and frame.height:
                         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
                         parsed.args["x"] = int(round((sx / sw) * frame.width))
                         parsed.args["y"] = int(round((sy / sh) * frame.height))
                     res = await self.executor.execute(parsed, frame)
+                    if self.cursor_mode == "shared":
+                        ctypes.windll.user32.SetCursorPos(saved_pos[0], saved_pos[1])
                     if res.error:
                         results.append(f"{resolved} (error: {res.error})")
                         break
@@ -1159,20 +1260,23 @@ class SkyPilotApp:
                     result = {"tasks": self.memory.active_list(), "pending_tasks": self.memory.pending_digest()}
                 self._refresh_tasks_ui()
             elif name == "organize_folder":
-                folder = str(args.get("folder") or "Downloads")
-                if bool(args.get("undo")):
-                    self._set_status("Undoing folder organization...", folder, "#f59e0b")
-                    result = await asyncio.to_thread(undo_last_organize, UNDO_ORG_PATH)
+                if not self.perm_files:
+                    result = {"ok": False, "error": "Folder Organizer permission is OFF in Settings -> Access & Safety."}
                 else:
-                    dry = bool(args.get("dry_run", False))
-                    self._set_status(f"Organizing {folder}...", "Sorting files into clean category folders", "#38bdf8")
-                    result = await asyncio.to_thread(organize_folder, folder, undo_log_path=UNDO_ORG_PATH, dry_run=dry)
-                    if result.get("ok") and not dry:
-                        self._set_status(
-                            f"Organized {folder} ({result.get('moved_count', 0)} files)",
-                            "All files sorted safely (say 'undo' anytime)",
-                            "#22c55e",
-                        )
+                    folder = str(args.get("folder") or "Downloads")
+                    if bool(args.get("undo")):
+                        self._set_status("Undoing folder organization...", folder, "#f59e0b")
+                        result = await asyncio.to_thread(undo_last_organize, UNDO_ORG_PATH)
+                    else:
+                        dry = bool(args.get("dry_run", False))
+                        self._set_status(f"Organizing {folder}...", "Sorting files into clean category folders", "#38bdf8")
+                        result = await asyncio.to_thread(organize_folder, folder, undo_log_path=UNDO_ORG_PATH, dry_run=dry)
+                        if result.get("ok") and not dry:
+                            self._set_status(
+                                f"Organized {folder} ({result.get('moved_count', 0)} files)",
+                                "All files sorted safely (say 'undo' anytime)",
+                                "#22c55e",
+                            )
             elif name == "set_wake_word":
                 ww = str(args.get("wake_word") or "").strip()
                 self._apply_wake_word(ww)
@@ -1224,7 +1328,10 @@ class SkyPilotApp:
     async def _video_feeder(self, backend) -> None:
         last_seq = -1
         last_sent = 0.0
-        while not self._shutdown.is_set():
+        while not self._shutdown.is_set() and not self._reconnect.is_set():
+            if not self.perm_screen:
+                await asyncio.sleep(0.5)
+                continue
             frame = self._latest_frame()
             now = time.monotonic()
             active = (now - max(self._last_voice_t, self._last_tool_t)) < 6.0
@@ -1243,7 +1350,7 @@ class SkyPilotApp:
         loop = asyncio.get_running_loop()
 
         def cb(indata, frames, time_info, status):
-            if self.mic_on and not self._shutdown.is_set():
+            if self.mic_on and self.perm_mic and not self._shutdown.is_set():
                 try:
                     loop.call_soon_threadsafe(audio_q.put_nowait, bytes(indata))
                 except Exception:
@@ -1251,7 +1358,7 @@ class SkyPilotApp:
 
         try:
             with sd.RawInputStream(samplerate=MIC_RATE, channels=1, dtype="int16", blocksize=MIC_BLOCK, callback=cb):
-                while not self._shutdown.is_set():
+                while not self._shutdown.is_set() and not self._reconnect.is_set():
                     try:
                         chunk = await asyncio.wait_for(audio_q.get(), timeout=0.25)
                     except asyncio.TimeoutError:
@@ -1265,8 +1372,107 @@ class SkyPilotApp:
         except Exception as exc:
             self._set_status("Mic error", str(exc)[:75], "#ef4444")
 
+    def _call_custom_vision_api(self, user_text: str, frame: Frame | None) -> dict[str, Any]:
+        """Run a Custom OpenAI-compatible or OpenRouter vision turn returning structured SkyPilot actions."""
+        if self.active_provider == "openrouter":
+            base_url = "https://openrouter.ai/api/v1"
+            api_key = (self.settings.get("openrouter_api_key") or "").strip()
+            model = (self.settings.get("openrouter_model") or "google/gemini-3.1-flash-lite").strip()
+        else:
+            base_url = (self.settings.get("custom_base_url") or "").strip().rstrip("/")
+            api_key = (self.settings.get("custom_api_key") or "").strip()
+            model = (self.settings.get("custom_model") or "").strip()
+
+        endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+        sys_msg = (
+            build_system_prompt(self.app_name, self.memory.summary_text(), self.wake_word)
+            + '\n\nRespond ONLY with strict JSON: {"say": "short reply", "lines": ["act line 1", ...], '
+            '"windows_feature": "", "switch_window": "", "organize_folder": "", '
+            '"popup": {"title": "", "content": "", "kind": "summary"}} (omit empty optional fields).'
+        )
+        content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
+        if frame and self.perm_screen:
+            b64 = base64.b64encode(frame.jpeg).decode("ascii")
+            content.insert(0, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+
+        payload = json.dumps({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": content},
+            ],
+            "max_tokens": 900,
+            "temperature": 0.2,
+        }).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+        raw = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        if m:
+            try:
+                return json.loads(m.group(0))
+            except Exception:
+                pass
+        return {"say": raw.strip()[:220]}
+
+    async def _run_custom_http_loop(self) -> None:
+        """Continuous loop when user selects OpenRouter or Custom API (Base URL + Model + Key)."""
+        model_label = (
+            self.settings.get("openrouter_model")
+            if self.active_provider == "openrouter"
+            else self.settings.get("custom_model")
+        ) or self.active_provider
+        self._set_status(
+            f"{self.active_provider.title()} Ready  •  Type or speak",
+            f"Model: {model_label}  •  Click Type (or Settings to switch provider)",
+            "#22c55e",
+        )
+        while not self._shutdown.is_set() and not self._reconnect.is_set():
+            try:
+                user_text = await asyncio.to_thread(self._custom_cmd_q.get, True, 0.25)
+            except queue.Empty:
+                continue
+            if not user_text:
+                continue
+            self._set_status(f"Thinking ({model_label[:24]})...", user_text[:60], "#38bdf8")
+            try:
+                frame = self._latest_frame()
+                plan = await asyncio.to_thread(self._call_custom_vision_api, user_text, frame)
+                if plan.get("windows_feature"):
+                    await asyncio.to_thread(run_windows_feature, str(plan["windows_feature"]))
+                if plan.get("switch_window"):
+                    q = str(plan["switch_window"])
+                    wins = enum_visible_windows({self.app_name, "SkyPilot Overlay"})
+                    matched = next(((h, t) for h, t in wins if q.lower() in t.lower()), None)
+                    if matched:
+                        focus_hwnd(matched[0])
+                if plan.get("organize_folder") and self.perm_files:
+                    await asyncio.to_thread(organize_folder, str(plan["organize_folder"]), undo_log_path=UNDO_ORG_PATH)
+                if plan.get("lines"):
+                    await self._handle_act(list(plan["lines"]))
+                pop = plan.get("popup")
+                if isinstance(pop, dict) and pop.get("content"):
+                    self._ui(lambda p=pop: open_output_popup(self.root, str(p.get("title") or "SkyPilot Output"), str(p["content"]), str(p.get("kind") or "summary")))
+                if plan.get("say"):
+                    msg = str(plan["say"])
+                    self._set_status(self.app_name, msg[:75], "#22c55e")
+                    self._ui(lambda m=msg: self.overlay.draw_answer(m))
+                else:
+                    self._set_status(f"{self.active_provider.title()} Ready", f"Model: {model_label}", "#22c55e")
+            except Exception as exc:
+                _log(f"Custom/OpenRouter error: {exc}")
+                self._set_status("Custom API error", str(exc)[:75], "#ef4444")
+
     async def _live_session_loop(self) -> None:
         while not self._shutdown.is_set():
+            self._reconnect.clear()
+            if self.active_provider in ("custom", "openrouter"):
+                await self._run_custom_http_loop()
+                continue
             try:
                 self._set_status("Connecting realtime stream...", self.live_spec, "#eab308")
                 backend = make_backend(self.live_spec, self.cfg)
@@ -1281,7 +1487,7 @@ class SkyPilotApp:
                 out_buf = ""
                 try:
                     async for ev in backend.events():
-                        if self._shutdown.is_set():
+                        if self._shutdown.is_set() or self._reconnect.is_set():
                             break
                         if ev.kind == "audio_out" and ev.audio and self.speaker_on:
                             try:
@@ -1313,6 +1519,8 @@ class SkyPilotApp:
                     await backend.close()
                     self._backend = None
             except Exception as exc:
+                if self._reconnect.is_set():
+                    continue
                 _log(f"Session error: {exc}")
                 self._set_status("Reconnecting...", str(exc)[:75], "#ef4444")
                 await asyncio.sleep(2.5)
@@ -1343,28 +1551,14 @@ class SkyPilotApp:
 
 
 def main() -> None:
-    # Load GUI JSON settings (auto-migrates model-config.ps1 if present)
     settings = load_settings()
-    if not has_valid_key(settings):
-        # First-run friendly Setup Wizard for non-technical users (zero PowerShell needed!)
-        saved = open_settings_dialog(None)
+    if not has_valid_key(settings) or not settings.get("permissions_granted"):
+        # First-run Access Consent + API Setup Wizard for downloaded desktop users
+        saved = open_settings_dialog(None, first_run=True)
         if not saved:
             return
         settings = saved
-    apply_settings_to_env(settings)
-
-    app_name = os.environ.get("SKYPILOT_NAME", settings.get("app_name", "SkyPilot"))
-    live_spec = os.environ.get("FREEFALL_HUD_LIVE", settings.get("live_model", "gemini-live:gemini-4-live"))
-    grounder_spec = os.environ.get("FREEFALL_HUD_GROUNDER", settings.get("grounder_model", "gemini:gemini-3.1-flash-lite"))
-    mouse_speed = os.environ.get("SKYPILOT_SPEED", settings.get("mouse_speed", "normal")).lower()
-    safe_confirm = os.environ.get("SKYPILOT_CONFIRM", "1") != "0"
-    app = SkyPilotApp(
-        app_name=app_name,
-        live_spec=live_spec,
-        grounder_spec=grounder_spec,
-        mouse_speed=mouse_speed,
-        safe_confirm=safe_confirm,
-    )
+    app = SkyPilotApp(settings)
     app.run()
 
 

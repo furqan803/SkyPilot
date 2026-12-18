@@ -135,12 +135,43 @@ class TestPopupAndMCPIntegration(unittest.TestCase):
             self.assertIn("Play first video", digest[0]["remaining_steps"])
 
     def test_settings_ui_key_validation(self):
-        from skypilot.settings_ui import has_valid_key
+        from skypilot import settings_ui
+        from skypilot.settings_ui import has_valid_key, test_provider_connection
 
-        self.assertFalse(has_valid_key({"live_model": "gemini-live:gemini-4-live", "gemini_api_key": ""}))
-        self.assertTrue(has_valid_key({"live_model": "gemini-live:gemini-4-live", "gemini_api_key": "test-key"}))
-        self.assertFalse(has_valid_key({"live_model": "openai-realtime:gpt-realtime", "openai_api_key": ""}))
-        self.assertTrue(has_valid_key({"live_model": "openai-realtime:gpt-realtime", "openai_api_key": "sk-test"}))
+        self.assertFalse(has_valid_key({"active_provider": "gemini", "gemini_api_key": ""}))
+        self.assertTrue(has_valid_key({"active_provider": "gemini", "gemini_api_key": "test-key"}))
+        self.assertFalse(has_valid_key({"active_provider": "openai", "openai_api_key": ""}))
+        self.assertTrue(has_valid_key({"active_provider": "openai", "openai_api_key": "sk-test"}))
+        self.assertFalse(has_valid_key({"active_provider": "openrouter", "openrouter_api_key": "", "openrouter_model": "openai/gpt-4o"}))
+        self.assertTrue(has_valid_key({"active_provider": "openrouter", "openrouter_api_key": "sk-or-1", "openrouter_model": "openai/gpt-4o"}))
+        self.assertFalse(has_valid_key({"active_provider": "custom", "custom_base_url": "", "custom_model": ""}))
+        self.assertTrue(has_valid_key({"active_provider": "custom", "custom_base_url": "http://localhost:11434/v1", "custom_model": "llava"}))
+
+        ok, msg = test_provider_connection("custom", base_url="", model="")
+        self.assertFalse(ok)
+        self.assertIn("Base URL", msg)
+
+        # Verify speed & cursor mode persistence + permissions flags
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_path = settings_ui.SETTINGS_PATH
+            orig_dir = settings_ui.DATA_DIR
+            try:
+                settings_ui.DATA_DIR = tmp
+                settings_ui.SETTINGS_PATH = os.path.join(tmp, "skypilot-settings.json")
+                settings_ui.save_settings({
+                    **settings_ui.DEFAULT_SETTINGS,
+                    "gemini_api_key": "demo",
+                    "permissions_granted": True,
+                })
+                settings_ui.update_setting_field("mouse_speed", "fast")
+                settings_ui.update_setting_field("cursor_mode", "shared")
+                loaded = settings_ui.load_settings()
+                self.assertEqual(loaded["mouse_speed"], "fast")
+                self.assertEqual(loaded["cursor_mode"], "shared")
+                self.assertTrue(loaded["permissions_granted"])
+            finally:
+                settings_ui.DATA_DIR = orig_dir
+                settings_ui.SETTINGS_PATH = orig_path
 
     def test_hard_guardrails_block_bank_and_captcha(self):
         from skypilot.safety import detect_hard_blocked_action

@@ -5,8 +5,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/furqan803/SkyPilot/archive/refs/tags/v1.0.0.zip">
-    <img src="https://img.shields.io/badge/Download-SkyPilot%20v1.0.0%20for%20Windows%20(.zip)-16a34a?style=for-the-badge&logo=windows" alt="Download SkyPilot for Windows">
+  <a href="https://github.com/furqan803/SkyPilot/archive/refs/tags/v1.1.0.zip">
+    <img src="https://img.shields.io/badge/Download-SkyPilot%20v1.1.0%20for%20Windows%20(.zip)-16a34a?style=for-the-badge&logo=windows" alt="Download SkyPilot for Windows">
   </a>
 </p>
 
@@ -29,15 +29,19 @@ Anyone can install and use **SkyPilot** like a regular Windows desktop app — *
 
 1. **Download SkyPilot:**
    - Click the green button above — or direct download link:
-     👉 **[Download SkyPilot v1.0.0 for Windows (.zip)](https://github.com/furqan803/SkyPilot/archive/refs/tags/v1.0.0.zip)**
+     👉 **[Download SkyPilot v1.1.0 for Windows (.zip)](https://github.com/furqan803/SkyPilot/archive/refs/tags/v1.1.0.zip)**
      *(or latest `main`: [SkyPilot-main.zip](https://github.com/furqan803/SkyPilot/archive/refs/heads/main.zip))*
    - Right-click the downloaded `.zip` file → **Extract All...**
 2. **Double-click `Install-SkyPilot.bat`:**
-   - Automatically installs Python/dependencies if needed and creates a **SkyPilot** icon on your **Desktop** & **Start Menu**.
+   - Automatically installs dependencies if needed and creates a **SkyPilot** icon on your **Desktop** & **Start Menu**.
    - Launches SkyPilot with **no black terminal window**.
-3. **Paste your API key in the Setup Window:**
-   - On first open, the friendly **SkyPilot Settings** window opens automatically.
-   - Click **"Get a free Gemini key →"** (opens Google AI Studio), paste your key, click **Test Key**, then click **Save & Start SkyPilot**!
+3. **Grant Access & Add Your API Key (No Coding!):**
+   - On first open, the **SkyPilot Setup, Permissions & Settings** window opens automatically:
+     - **Tab 4 (Access & Safety):** Review and grant Screen, Microphone, Mouse/Keyboard, Folder Organizer, and Safety Confirmation permissions (with live hardware checks and 1-click Windows Privacy links).
+     - **Tab 1 (AI Providers):** Add your **Google Gemini**, **OpenAI**, or **OpenRouter** API key and click **Test**.
+     - **Tab 2 (Custom API):** Or enter any **Custom Base URL + Model Name + API Key** (Ollama, LM Studio, vLLM, Groq, DeepSeek, LiteLLM) and click **Test Custom API**.
+     - **Tab 3 (Speed & Cursor):** Choose **Fast / Normal / Slow** speed and **Shared Cursor** (keeps your mouse free while SkyPilot works!) or **Visible Glide**.
+   - Click **Grant Access, Save & Start**!
 
 After that, just **double-click the SkyPilot icon on your Desktop** anytime and start talking!
 
@@ -59,7 +63,9 @@ Unlike slow screenshot-then-transcribe bots, **SkyPilot streams everything LIVE*
 - **Dynamic Wake-Word / Conversation Guard** — Recording a video or talking to someone nearby? Say *"I'm talking to the camera, only wake up when I call you Sparsh"* — SkyPilot switches to `Wake: Sparsh` mode and stays quiet until addressed by name.
 - **Login Handoff & Hard Safety Guardrails** — Automatically pauses on login/OTP/CAPTCHA/banking pages with a **`Your turn — Resume`** banner. Hard-blocks entering bank passwords/PINs, money transfers, and bypassing CAPTCHAs; asks explicit **Allow / Deny** approval before payments, purchases, deletes, sending messages, or `Alt+F4`.
 - **Dedicated Copyable Popup Window for Summaries & Scripts** — Whenever you ask for a **summary, video/presentation script, code, or notes**, SkyPilot opens a sleek dark-glass popup window with **Copy All**, **Save As...**, and **Pin ON/OFF** buttons.
-- **Bring Your Own Custom Model** — Click **Settings** on the floating bar anytime to plug in any **Custom OpenAI-Compatible Model** (Base URL + API Key + Model Name: OpenRouter, Claude, GPT, DeepSeek, Ollama, LM Studio, vLLM) or switch models.
+- **Cooperative Cursor (Use Your Own Mouse Simultaneously!)** — Choose **Shared Cursor** (SkyPilot flashes a glowing ring at its click target and immediately returns your cursor so you keep working freely!) or **Visible Glide** (smooth cursor movement that immediately yields control the instant you touch your mouse).
+- **Multi-Provider Settings with Live Testing (Gemini, OpenAI, OpenRouter & Custom API)** — Add and test **Google Gemini**, **OpenAI**, **OpenRouter**, or any **Custom OpenAI-Compatible API** (`Base URL + Model Name + API Key`) right inside the Settings GUI, switch Speed (`Fast / Normal / Slow`) & Cursor modes with auto-save, and hot-reload live without restarting!
+- **First-Run Access & Permissions Consent Screen** — Transparently lets downloaded desktop users review and grant Screen, Microphone, OS Control, Folder Organizer, and Safety Confirmation access with live mic/display checks and 1-click Windows Privacy links.
 
 ---
 
@@ -110,10 +116,11 @@ flowchart LR
 | **`Ctrl + Space`** or **Mic ON/OFF** | Mute / unmute microphone from any app |
 | **Voice ON/OFF** | Toggle spoken voice replies |
 | **Wake: Any / Name** | Shows active wake-word guard (click to reset to always-listening) |
-| **Speed: Fast / Normal / Slow** | Adjust visible mouse glide & realtime typing speed |
+| **Speed: Fast / Normal / Slow** | Switch & auto-save visible mouse glide & realtime typing speed |
+| **Cursor: Shared / Follow** | Switch & auto-save Shared Cursor (keeps your mouse free!) vs Visible Glide (auto-yields on user move) |
 | **Tasks (N)** | Open persistent multi-task checklist drawer & switch apps |
 | **Type** | Type a command into the exact same live session |
-| **Settings** | Open the graphical Settings window (API keys, custom models, speed, safety) |
+| **Settings** | Open 4-tab Settings GUI (Gemini/OpenAI/OpenRouter/Custom API + Test, Speed & Cursor, Access Permissions) |
 | **Stop** | Cancel active actions, release keys, and clear screen drawings |
 
 ---
