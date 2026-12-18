@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import deque
 import ctypes
 from ctypes import wintypes
 import json
@@ -62,6 +63,7 @@ from .settings_ui import (
     open_settings_dialog,
     update_setting_field,
 )
+from .voice_stt import pcm_rms, select_stt_backend_label, speak_windows_tts, transcribe_pcm_smart
 from .win_knowledge import WINDOWS_OS_MASTERY_GUIDE, run_windows_feature
 from .windows_control import SPEED_PROFILES, WIN_APP_ALIASES, enum_visible_windows, focus_hwnd, get_cursor_pos
 
@@ -386,6 +388,7 @@ class SkyPilotApp:
         self._cancel_act = threading.Event()
         self._reconnect = threading.Event()
         self._custom_cmd_q: queue.Queue[str] = queue.Queue(maxsize=20)
+        self._custom_busy = threading.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._backend = None
         self._audio_out_q: queue.Queue[bytes] = queue.Queue(maxsize=220)
@@ -1387,8 +1390,12 @@ class SkyPilotApp:
         sys_msg = (
             build_system_prompt(self.app_name, self.memory.summary_text(), self.wake_word)
             + '\n\nRespond ONLY with strict JSON: {"say": "short reply", "lines": ["act line 1", ...], '
-            '"windows_feature": "", "switch_window": "", "organize_folder": "", '
-            '"popup": {"title": "", "content": "", "kind": "summary"}} (omit empty optional fields).'
+            '"windows_feature": "", "switch_window": "", "organize_folder": "", "wake_word": "", '
+            '"overlay_style": {"text_color": "", "bg_color": ""}, '
+            '"draw_scene": {"title": "", "elements": []}, '
+            '"popup": {"title": "", "content": "", "kind": "summary"}, '
+            '"continue": false} '
+            '(set "continue": true if more steps remain after these actions; omit empty optional fields).'
         )
         content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
         if frame and self.perm_screen:
@@ -1419,53 +1426,182 @@ class SkyPilotApp:
                 pass
         return {"say": raw.strip()[:220]}
 
+    async def _custom_voice_feeder(self) -> None:
+        """Continuous hands-free microphone listener for Custom API and OpenRouter models."""
+        block_frames = 800  # 50 ms at 16 kHz
+        speech_rms = 340.0
+        silence_stop_s = 0.95
+        min_speech_s = 0.30
+        max_utt_s = 16.0
+
+        def _record_one() -> bytes | None:
+            pre_roll: deque[bytes] = deque(maxlen=6)
+            chunks: list[bytes] = []
+            heard = False
+            t_start = 0.0
+            t_last = 0.0
+            with sd.RawInputStream(samplerate=MIC_RATE, channels=1, dtype="int16", blocksize=block_frames) as stream:
+                while not self._shutdown.is_set() and not self._reconnect.is_set():
+                    if not self.mic_on or not self.perm_mic or self._custom_busy.is_set():
+                        heard = False
+                        chunks.clear()
+                        pre_roll.clear()
+                        time.sleep(0.1)
+                        continue
+                    data, _ovf = stream.read(block_frames)
+                    raw = bytes(data)
+                    rms = pcm_rms(raw)
+                    now = time.monotonic()
+                    if not heard:
+                        pre_roll.append(raw)
+                        if rms >= speech_rms:
+                            heard = True
+                            t_start = now
+                            t_last = now
+                            chunks.extend(pre_roll)
+                            self._set_status("Hearing you...", "Keep speaking — auto-runs when you pause", "#f97316")
+                    else:
+                        chunks.append(raw)
+                        if rms >= speech_rms:
+                            t_last = now
+                        if (now - t_last) >= silence_stop_s:
+                            if (t_last - t_start) >= min_speech_s:
+                                return b"".join(chunks)
+                            heard = False
+                            chunks.clear()
+                            pre_roll.clear()
+                            self._set_status(
+                                f"{self.active_provider.title()} Voice Ready  •  Just speak",
+                                f"Mic active ({select_stt_backend_label(self.settings)})  •  Ctrl+Space toggles Mic",
+                                "#22c55e",
+                            )
+                        elif (now - t_start) >= max_utt_s:
+                            return b"".join(chunks)
+            return None
+
+        while not self._shutdown.is_set() and not self._reconnect.is_set():
+            try:
+                pcm = await asyncio.to_thread(_record_one)
+            except Exception as exc:
+                self._set_status("Mic error (Custom mode)", str(exc)[:75], "#ef4444")
+                await asyncio.sleep(2.0)
+                continue
+            if not pcm or self._shutdown.is_set() or self._reconnect.is_set():
+                continue
+
+            stt_name = select_stt_backend_label(self.settings)
+            self._set_status("Transcribing speech...", f"Using {stt_name}", "#a855f7")
+            try:
+                transcript, used = await transcribe_pcm_smart(pcm, MIC_RATE, self.settings, self.cfg)
+            except Exception as exc:
+                _log(f"Custom STT error: {exc}")
+                continue
+
+            cleaned = re.sub(r"[^\w\s]", "", transcript or "").strip()
+            if not cleaned or len(cleaned) < 2:
+                self._set_status(
+                    f"{self.active_provider.title()} Voice Ready  •  Just speak",
+                    f"Mic active ({stt_name})  •  Ctrl+Space toggles Mic",
+                    "#22c55e",
+                )
+                continue
+
+            # Respect Wake-Word mode if enabled
+            if self.wake_word and self.wake_word.lower() not in cleaned.lower():
+                self._set_status(f'Wake-word active ("{self.wake_word}")', f'Ignored background talk: "{cleaned[:36]}"', "#a855f7")
+                continue
+
+            if cleaned.lower() in {"stop", "cancel", "stop it"}:
+                self.emergency_stop()
+                continue
+
+            self._set_status(f'You: "{transcript[:42]}"', f"Heard via {used}", "#f97316")
+            try:
+                self._custom_cmd_q.put_nowait(transcript)
+            except queue.Full:
+                pass
+
     async def _run_custom_http_loop(self) -> None:
-        """Continuous loop when user selects OpenRouter or Custom API (Base URL + Model + Key)."""
+        """Continuous voice + vision + text loop when user selects OpenRouter or Custom API."""
         model_label = (
             self.settings.get("openrouter_model")
             if self.active_provider == "openrouter"
             else self.settings.get("custom_model")
         ) or self.active_provider
+        stt_label = select_stt_backend_label(self.settings)
         self._set_status(
-            f"{self.active_provider.title()} Ready  •  Type or speak",
-            f"Model: {model_label}  •  Click Type (or Settings to switch provider)",
+            f"{self.active_provider.title()} Voice Ready  •  Just speak",
+            f"Model: {model_label}  •  Voice: {stt_label}  •  Ctrl+Space toggles Mic",
             "#22c55e",
         )
-        while not self._shutdown.is_set() and not self._reconnect.is_set():
-            try:
-                user_text = await asyncio.to_thread(self._custom_cmd_q.get, True, 0.25)
-            except queue.Empty:
-                continue
-            if not user_text:
-                continue
-            self._set_status(f"Thinking ({model_label[:24]})...", user_text[:60], "#38bdf8")
-            try:
-                frame = self._latest_frame()
-                plan = await asyncio.to_thread(self._call_custom_vision_api, user_text, frame)
-                if plan.get("windows_feature"):
-                    await asyncio.to_thread(run_windows_feature, str(plan["windows_feature"]))
-                if plan.get("switch_window"):
-                    q = str(plan["switch_window"])
-                    wins = enum_visible_windows({self.app_name, "SkyPilot Overlay"})
-                    matched = next(((h, t) for h, t in wins if q.lower() in t.lower()), None)
-                    if matched:
-                        focus_hwnd(matched[0])
-                if plan.get("organize_folder") and self.perm_files:
-                    await asyncio.to_thread(organize_folder, str(plan["organize_folder"]), undo_log_path=UNDO_ORG_PATH)
-                if plan.get("lines"):
-                    await self._handle_act(list(plan["lines"]))
-                pop = plan.get("popup")
-                if isinstance(pop, dict) and pop.get("content"):
-                    self._ui(lambda p=pop: open_output_popup(self.root, str(p.get("title") or "SkyPilot Output"), str(p["content"]), str(p.get("kind") or "summary")))
-                if plan.get("say"):
-                    msg = str(plan["say"])
-                    self._set_status(self.app_name, msg[:75], "#22c55e")
-                    self._ui(lambda m=msg: self.overlay.draw_answer(m))
-                else:
-                    self._set_status(f"{self.active_provider.title()} Ready", f"Model: {model_label}", "#22c55e")
-            except Exception as exc:
-                _log(f"Custom/OpenRouter error: {exc}")
-                self._set_status("Custom API error", str(exc)[:75], "#ef4444")
+        voice_task = asyncio.create_task(self._custom_voice_feeder())
+        try:
+            while not self._shutdown.is_set() and not self._reconnect.is_set():
+                try:
+                    user_text = await asyncio.to_thread(self._custom_cmd_q.get, True, 0.25)
+                except queue.Empty:
+                    continue
+                if not user_text:
+                    continue
+                self._custom_busy.set()
+                try:
+                    cur_prompt = user_text
+                    for step_idx in range(1, 7):
+                        if self._shutdown.is_set() or self._reconnect.is_set() or self._cancel_act.is_set():
+                            break
+                        self._set_status(f"Thinking ({model_label[:22]})...", cur_prompt[:60], "#38bdf8")
+                        frame = self._latest_frame()
+                        plan = await asyncio.to_thread(self._call_custom_vision_api, cur_prompt, frame)
+
+                        if plan.get("wake_word") is not None and plan.get("wake_word") != "":
+                            self._apply_wake_word(str(plan["wake_word"]))
+                        ov_st = plan.get("overlay_style")
+                        if isinstance(ov_st, dict) and (ov_st.get("text_color") or ov_st.get("bg_color")):
+                            self._ui(lambda s=ov_st: self.overlay.set_style(str(s.get("text_color") or ""), str(s.get("bg_color") or "")))
+                        if plan.get("windows_feature"):
+                            await asyncio.to_thread(run_windows_feature, str(plan["windows_feature"]))
+                        if plan.get("switch_window"):
+                            q = str(plan["switch_window"])
+                            wins = enum_visible_windows({self.app_name, "SkyPilot Overlay"})
+                            matched = next(((h, t) for h, t in wins if q.lower() in t.lower()), None)
+                            if matched:
+                                focus_hwnd(matched[0])
+                        if plan.get("organize_folder") and self.perm_files:
+                            await asyncio.to_thread(organize_folder, str(plan["organize_folder"]), undo_log_path=UNDO_ORG_PATH)
+                        if plan.get("lines"):
+                            await self._handle_act(list(plan["lines"]))
+                        ds = plan.get("draw_scene")
+                        if isinstance(ds, dict) and ds.get("elements"):
+                            self._ui(lambda d=ds: self.overlay.draw_scene(str(d.get("title") or ""), list(d["elements"])))
+                        pop = plan.get("popup")
+                        if isinstance(pop, dict) and pop.get("content"):
+                            self._ui(lambda p=pop: open_output_popup(self.root, str(p.get("title") or "SkyPilot Output"), str(p["content"]), str(p.get("kind") or "summary")))
+                        if plan.get("say"):
+                            msg = str(plan["say"])
+                            self._set_status(self.app_name, msg[:75], "#22c55e")
+                            self._ui(lambda m=msg: self.overlay.draw_answer(m))
+                            if self.speaker_on:
+                                speak_windows_tts(msg)
+
+                        if not plan.get("continue"):
+                            break
+                        await asyncio.sleep(0.45)
+                        cur_prompt = f'Continue completing the original instruction: "{user_text}" (step {step_idx + 1}; check the updated screen and finish remaining steps).'
+                except Exception as exc:
+                    _log(f"Custom/OpenRouter error: {exc}")
+                    self._set_status("Custom API error", str(exc)[:75], "#ef4444")
+                finally:
+                    self._cancel_act.clear()
+                    await asyncio.sleep(0.6)  # brief tail pause so TTS doesn't re-trigger mic
+                    self._custom_busy.clear()
+                    if not self._shutdown.is_set() and not self._reconnect.is_set() and not self.wake_word:
+                        self._set_status(
+                            f"{self.active_provider.title()} Voice Ready  •  Just speak",
+                            f"Model: {model_label}  •  Voice: {stt_label}  •  Ctrl+Space toggles Mic",
+                            "#22c55e",
+                        )
+        finally:
+            voice_task.cancel()
 
     async def _live_session_loop(self) -> None:
         while not self._shutdown.is_set():

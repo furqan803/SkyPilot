@@ -181,6 +181,28 @@ class TestPopupAndMCPIntegration(unittest.TestCase):
         sha = get_local_commit()
         self.assertTrue(len(sha) >= 7)
 
+    def test_custom_voice_stt_cascade_and_rms(self):
+        from skypilot.voice_stt import pcm_rms, select_stt_backend_label, write_wav_file
+
+        self.assertEqual(pcm_rms(b"\x00\x00" * 100), 0.0)
+        self.assertGreater(pcm_rms(b"\x00\x20" * 100), 1000.0)
+        self.assertEqual(select_stt_backend_label({"gemini_api_key": "k"}), "Gemini STT")
+        self.assertEqual(select_stt_backend_label({"gemini_api_key": "", "openai_api_key": "k"}), "OpenAI Whisper")
+        # Even with zero cloud STT keys, falls back to free offline Windows Speech!
+        orig_g, orig_o = os.environ.pop("GEMINI_API_KEY", None), os.environ.pop("OPENAI_API_KEY", None)
+        try:
+            self.assertEqual(select_stt_backend_label({"gemini_api_key": "", "openai_api_key": ""}), "Windows Offline Speech")
+        finally:
+            if orig_g is not None:
+                os.environ["GEMINI_API_KEY"] = orig_g
+            if orig_o is not None:
+                os.environ["OPENAI_API_KEY"] = orig_o
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = os.path.join(tmp, "t.wav")
+            write_wav_file(wav, b"\x00\x00" * 800, 16000)
+            self.assertGreater(os.path.getsize(wav), 1600)
+
     def test_hard_guardrails_block_bank_and_captcha(self):
         from skypilot.safety import detect_hard_blocked_action
 
