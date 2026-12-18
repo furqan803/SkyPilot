@@ -1,7 +1,7 @@
 <h1 align="center">SkyPilot for Windows</h1>
 
 <p align="center">
-  <b>Skydive-style realtime voice, live-video, Windows-expert, and multi-task desktop copilot — built as a 1-click Windows desktop app for everyone (no coding required).</b>
+  <b> Skydive-style realtime voice, live-video, Windows-expert, and multi-task desktop copilot .</b>
 </p>
 
 <p align="center">
