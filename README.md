@@ -5,8 +5,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/furqan803/SkyPilot/archive/refs/tags/v1.1.0.zip">
-    <img src="https://img.shields.io/badge/Download-SkyPilot%20v1.1.0%20for%20Windows%20(.zip)-16a34a?style=for-the-badge&logo=windows" alt="Download SkyPilot for Windows">
+  <a href="https://github.com/furqan803/SkyPilot/archive/refs/tags/v1.2.0.zip">
+    <img src="https://img.shields.io/badge/Download-SkyPilot%20v1.2.0%20for%20Windows%20(.zip)-16a34a?style=for-the-badge&logo=windows" alt="Download SkyPilot for Windows">
   </a>
 </p>
 
@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/License-MIT-22c55e" alt="License: MIT">
-  <img src="https://img.shields.io/badge/Tests-17%2F17%20Passing-22c55e" alt="Tests Passing">
+  <img src="https://img.shields.io/badge/Tests-18%2F18%20Passing-22c55e" alt="Tests Passing">
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@ Anyone can install and use **SkyPilot** like a regular Windows desktop app — *
 
 1. **Download SkyPilot:**
    - Click the green button above — or direct download link:
-     👉 **[Download SkyPilot v1.1.0 for Windows (.zip)](https://github.com/furqan803/SkyPilot/archive/refs/tags/v1.1.0.zip)**
+     👉 **[Download SkyPilot v1.2.0 for Windows (.zip)](https://github.com/furqan803/SkyPilot/archive/refs/tags/v1.2.0.zip)**
      *(or latest `main`: [SkyPilot-main.zip](https://github.com/furqan803/SkyPilot/archive/refs/heads/main.zip))*
    - Right-click the downloaded `.zip` file → **Extract All...**
 2. **Double-click `Install-SkyPilot.bat`:**
@@ -44,6 +44,11 @@ Anyone can install and use **SkyPilot** like a regular Windows desktop app — *
    - Click **Grant Access, Save & Start**!
 
 After that, just **double-click the SkyPilot icon on your Desktop** anytime and start talking!
+
+### How to Update Later (No Deleting or Re-Downloading Needed!)
+Whenever a new update is pushed to GitHub, you **never** need to uninstall or delete SkyPilot:
+- **Option 1 (Inside the App):** Click **`Settings`** on the floating bar → click **`Check Update`** (top-right) → click **`Install Update`**.
+- **Option 2 (1-Click File):** Double-click **`Update-SkyPilot.bat`** inside your SkyPilot folder. It updates SkyPilot in-place (works for both `.zip` downloads and `git clone`) while **keeping all your saved API keys, Settings, and permissions intact**, then relaunches SkyPilot automatically!
 
 ---
 

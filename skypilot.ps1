@@ -9,7 +9,7 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("start", "test", "check", "live", "help")]
+    [ValidateSet("start", "update", "test", "check", "live", "help")]
     [string]$Action = "start",
 
     [Parameter(Position = 1)]
@@ -48,7 +48,7 @@ if (-not (Test-Path $ConfigFile)) {
     $UserConfig = Join-Path $env:USERPROFILE ".config\freefall\model-config.ps1"
     if (Test-Path $UserConfig) { $ConfigFile = $UserConfig }
 }
-if ($Action -ne "check" -and $Action -ne "help" -and $Action -ne "start") {
+if ($Action -ne "check" -and $Action -ne "help" -and $Action -ne "start" -and $Action -ne "update") {
     if (-not (Test-Path $ConfigFile)) {
         Write-Error "Missing model-config.ps1. Run .\setup.ps1 first or launch SkyPilot GUI to configure your API key."
         exit 1
@@ -81,6 +81,11 @@ switch ($Action) {
 
         Write-Host "Launching $APP_NAME ($LIVE_MODEL + grounder=$GrounderSpec, speed=$($env:SKYPILOT_SPEED))..." -ForegroundColor Cyan
         Start-Process -FilePath $PythonExe -ArgumentList "-B", "-m", "skypilot" -WindowStyle Hidden
+    }
+    "update" {
+        Write-Host "Stopping running SkyPilot (if any) and pulling latest update from GitHub..." -ForegroundColor Cyan
+        Get-Process python -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -in @("SkyPilot", "Freefall Skydive") } | Stop-Process -Force -ErrorAction SilentlyContinue
+        & $PythonExe -B -m skypilot.updater
     }
     "test" {
         $Spec = if ($ACTIVE_PROFILE -eq "custom") { "openai-compatible:$CUSTOM_MODEL" } else { "gemini:$GEMINI_MODEL" }

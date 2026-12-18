@@ -1,5 +1,6 @@
 # Local secrets & user configuration (NEVER commit!)
 model-config.ps1
+.skypilot_commit
 .env
 *.env
 config.toml

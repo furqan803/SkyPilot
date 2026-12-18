@@ -22,6 +22,8 @@ import urllib.error
 import urllib.request
 import webbrowser
 
+from .updater import apply_update, check_for_updates
+
 DATA_DIR = os.environ.get("SKYPILOT_DATA_DIR") or os.path.join(os.path.expanduser("~"), ".config", "freefall")
 SETTINGS_PATH = os.path.join(DATA_DIR, "skypilot-settings.json")
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -378,10 +380,62 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
                 win.geometry(f"{w}x{h}+{max(20, (sw - w)//2)}+{max(20, (sh - h)//2)}")
         max_btn_var.set("Restore Size" if is_max[0] else "Full Screen")
 
+    hdr_btns = tk.Frame(hdr_row, bg="#0b0f19")
+    hdr_btns.pack(side="right", anchor="n")
+
+    upd_state = ["check"]  # "check" | "install"
+    upd_btn_var = tk.StringVar(value="Check Update")
+
+    def on_update_click() -> None:
+        if upd_state[0] == "check":
+            set_banner("testing", "Checking GitHub for the latest SkyPilot update...")
+
+            def _chk():
+                info = check_for_updates()
+                if not info.get("ok"):
+                    win.after(0, lambda: set_banner("error", f"Update check failed: {info.get('error')}"))
+                elif info.get("up_to_date"):
+                    win.after(0, lambda: set_banner("ok", f"UP TO DATE ✓  You already have the latest version ({info['remote_sha']})!"))
+                else:
+                    msg = f"NEW UPDATE AVAILABLE ({info['remote_sha']}): {info['message']} — Click 'Install Update' above!"
+
+                    def _ready():
+                        upd_state[0] = "install"
+                        upd_btn_var.set("Install Update")
+                        upd_btn.config(bg="#16a34a", fg="#ffffff")
+                        set_banner("info", msg)
+
+                    win.after(0, _ready)
+
+            threading.Thread(target=_chk, daemon=True).start()
+        else:
+            set_banner("testing", "Downloading & applying update in-place (preserving your API keys & settings)...")
+
+            def _apply():
+                res = apply_update()
+                if res.get("ok"):
+                    def _done():
+                        upd_state[0] = "check"
+                        upd_btn_var.set("Check Update")
+                        upd_btn.config(bg="#1e293b", fg="#22c55e")
+                        set_banner("ok", f"UPDATED ✓  {res.get('message')} Close & relaunch SkyPilot to use new features!")
+
+                    win.after(0, _done)
+                else:
+                    win.after(0, lambda: set_banner("error", f"Update failed: {res.get('error')}"))
+
+            threading.Thread(target=_apply, daemon=True).start()
+
+    upd_btn = tk.Button(
+        hdr_btns, textvariable=upd_btn_var, command=on_update_click,
+        bg="#1e293b", fg="#22c55e", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=5, cursor="hand2",
+    )
+    upd_btn.pack(side="left", padx=(0, 6))
+
     tk.Button(
-        hdr_row, textvariable=max_btn_var, command=toggle_maximize,
+        hdr_btns, textvariable=max_btn_var, command=toggle_maximize,
         bg="#1e293b", fg="#38bdf8", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=5, cursor="hand2",
-    ).pack(side="right", anchor="n")
+    ).pack(side="left")
 
     # --- 2. PINNED FOOTER (Bottom — packed BEFORE notebook so NEVER clipped!) ---
     footer = tk.Frame(body, bg="#0b0f19")

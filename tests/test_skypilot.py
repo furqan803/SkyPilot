@@ -173,6 +173,14 @@ class TestPopupAndMCPIntegration(unittest.TestCase):
                 settings_ui.DATA_DIR = orig_dir
                 settings_ui.SETTINGS_PATH = orig_path
 
+    def test_updater_protects_user_secrets_and_reads_commit(self):
+        from skypilot.updater import PROTECTED_TOP_NAMES, get_local_commit
+
+        for secret in ("model-config.ps1", ".env", "tasks.json", ".venv", "pylibs", "skypilot-settings.json"):
+            self.assertIn(secret, PROTECTED_TOP_NAMES)
+        sha = get_local_commit()
+        self.assertTrue(len(sha) >= 7)
+
     def test_hard_guardrails_block_bank_and_captcha(self):
         from skypilot.safety import detect_hard_blocked_action
 
