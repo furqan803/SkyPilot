@@ -283,8 +283,43 @@ def _probe_hardware_permissions() -> dict[str, str]:
     return info
 
 
+def _make_scrollable_tab(parent: tk.Misc) -> tk.Frame:
+    """Create a vertically scrollable tab container so content never clips on high-DPI displays."""
+    outer = tk.Frame(parent, bg="#0b0f19")
+    canvas = tk.Canvas(outer, bg="#0b0f19", highlightthickness=0)
+    sb = tk.Scrollbar(outer, orient="vertical", command=canvas.yview, bg="#1e293b", troughcolor="#0b0f19")
+    inner = tk.Frame(canvas, bg="#0b0f19", padx=16, pady=12)
+    win_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+    def _on_inner_cfg(_e=None):
+        canvas.configure(scrollregion=canvas.bbox("all"))
+
+    def _on_canvas_cfg(event):
+        canvas.itemconfigure(win_id, width=event.width)
+
+    inner.bind("<Configure>", _on_inner_cfg)
+    canvas.bind("<Configure>", _on_canvas_cfg)
+    canvas.configure(yscrollcommand=sb.set)
+
+    # Mousewheel support inside tab
+    def _on_wheel(event):
+        canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+    canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", _on_wheel))
+    canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+
+    sb.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
+    outer._inner = inner  # type: ignore[attr-defined]
+    return outer
+
+
 def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run: bool = False) -> dict | None:
-    """Open tabbed SkyPilot Settings + First-Run Permissions Consent dialog."""
+    """Open a responsive, resizable, maximizable SkyPilot Settings + Access Consent dialog.
+
+    Packs the status banner and Save/Cancel footer FIRST (`side="bottom"`) so they are
+    guaranteed 100% visible at any Windows DPI scaling (100%–200%) or screen resolution.
+    """
     current = load_settings()
     result_box: list[dict | None] = [None]
     hw = _probe_hardware_permissions()
@@ -294,20 +329,21 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
     win.title("SkyPilot — Setup, Permissions & AI Providers")
     win.configure(bg="#0b0f19")
     win.attributes("-topmost", True)
-    win.resizable(False, False)
+    win.resizable(True, True)  # Enable full resize & Windows Maximize button!
 
-    w, h = 650, 650
     sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
-    win.geometry(f"{w}x{h}+{max(30, (sw - w)//2)}+{max(25, (sh - h)//2)}")
+    w = min(940, max(760, sw - 120))
+    h = min(760, max(620, sh - 100))
+    win.geometry(f"{w}x{h}+{max(20, (sw - w)//2)}+{max(20, (sh - h)//2)}")
+    win.minsize(700, 540)
 
-    # Style ttk Notebook cleanly for dark glass theme
     style = ttk.Style(win)
     try:
         style.theme_use("clam")
     except Exception:
         pass
     style.configure("TNotebook", background="#0b0f19", borderwidth=0)
-    style.configure("TNotebook.Tab", background="#1e293b", foreground="#cbd5e1", padding=(14, 7), font=("Segoe UI", 9, "bold"))
+    style.configure("TNotebook.Tab", background="#1e293b", foreground="#cbd5e1", padding=(16, 8), font=("Segoe UI", 9, "bold"))
     style.map("TNotebook.Tab", background=[("selected", "#2563eb")], foreground=[("selected", "#ffffff")])
 
     border = tk.Frame(win, bg="#38bdf8", padx=1, pady=1)
@@ -315,34 +351,101 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
     body = tk.Frame(border, bg="#0b0f19", padx=18, pady=14)
     body.pack(fill="both", expand=True)
 
-    tk.Label(body, text="SkyPilot Setup & Settings", fg="#38bdf8", bg="#0b0f19", font=("Segoe UI", 15, "bold")).pack(anchor="w")
+    # --- 1. HEADER (Top) ---
+    hdr_row = tk.Frame(body, bg="#0b0f19")
+    hdr_row.pack(side="top", fill="x", pady=(0, 8))
+
+    hdr_left = tk.Frame(hdr_row, bg="#0b0f19")
+    hdr_left.pack(side="left", fill="x", expand=True)
+    tk.Label(hdr_left, text="SkyPilot Setup & Settings", fg="#38bdf8", bg="#0b0f19", font=("Segoe UI", 14, "bold")).pack(anchor="w")
     tk.Label(
-        body,
-        text="Configure API keys (Gemini, OpenAI, OpenRouter, or Custom Model), cursor & speed preferences, and access permissions.",
-        fg="#94a3b8", bg="#0b0f19", font=("Segoe UI", 8),
-    ).pack(anchor="w", pady=(2, 10))
+        hdr_left,
+        text="Configure Gemini, OpenAI, OpenRouter, or any Custom API (Base URL + Model + Key), test connections live, and manage permissions.",
+        fg="#94a3b8", bg="#0b0f19", font=("Segoe UI", 8), anchor="w", justify="left", wraplength=660,
+    ).pack(anchor="w", pady=(2, 0))
 
+    is_max = [False]
+    max_btn_var = tk.StringVar(value="Full Screen")
+
+    def toggle_maximize() -> None:
+        is_max[0] = not is_max[0]
+        try:
+            win.state("zoomed" if is_max[0] else "normal")
+        except Exception:
+            if is_max[0]:
+                win.geometry(f"{sw}x{sh - 40}+0+0")
+            else:
+                win.geometry(f"{w}x{h}+{max(20, (sw - w)//2)}+{max(20, (sh - h)//2)}")
+        max_btn_var.set("Restore Size" if is_max[0] else "Full Screen")
+
+    tk.Button(
+        hdr_row, textvariable=max_btn_var, command=toggle_maximize,
+        bg="#1e293b", fg="#38bdf8", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=5, cursor="hand2",
+    ).pack(side="right", anchor="n")
+
+    # --- 2. PINNED FOOTER (Bottom — packed BEFORE notebook so NEVER clipped!) ---
+    footer = tk.Frame(body, bg="#0b0f19")
+    footer.pack(side="bottom", fill="x", pady=(10, 0))
+
+    # High-contrast Connection Status Card (shows Connected / Testing / Failed unmistakably!)
+    status_card = tk.Frame(footer, bg="#111827", padx=12, pady=8, highlightbackground="#1e293b", highlightthickness=1)
+    status_card.pack(fill="x", pady=(0, 8))
+    status_dot_var = tk.StringVar(value="●")
+    status_dot = tk.Label(status_card, textvariable=status_dot_var, fg="#64748b", bg="#111827", font=("Segoe UI", 11, "bold"))
+    status_dot.pack(side="left", padx=(0, 8))
+    status_var = tk.StringVar(value="Ready — click Test next to any API key to verify connection, then click Save.")
+    status_lbl = tk.Label(
+        status_card, textvariable=status_var, fg="#cbd5e1", bg="#111827",
+        font=("Segoe UI", 9, "bold"), anchor="w", justify="left", wraplength=740,
+    )
+    status_lbl.pack(side="left", fill="x", expand=True)
+
+    btn_bar = tk.Frame(footer, bg="#0b0f19")
+    btn_bar.pack(fill="x")
+
+    # --- 3. SCROLLABLE NOTEBOOK (Middle — expands cleanly to fill remaining space) ---
     nb = ttk.Notebook(body)
-    nb.pack(fill="both", expand=True)
+    nb.pack(side="top", fill="both", expand=True)
 
-    tab_keys = tk.Frame(nb, bg="#0b0f19", padx=12, pady=10)
-    tab_custom = tk.Frame(nb, bg="#0b0f19", padx=12, pady=10)
-    tab_ctrl = tk.Frame(nb, bg="#0b0f19", padx=12, pady=10)
-    tab_perm = tk.Frame(nb, bg="#0b0f19", padx=12, pady=10)
+    tab_keys_wrap = _make_scrollable_tab(nb)
+    tab_custom_wrap = _make_scrollable_tab(nb)
+    tab_ctrl_wrap = _make_scrollable_tab(nb)
+    tab_perm_wrap = _make_scrollable_tab(nb)
 
-    nb.add(tab_keys, text="1. AI Providers")
-    nb.add(tab_custom, text="2. Custom API")
-    nb.add(tab_ctrl, text="3. Speed & Cursor")
-    nb.add(tab_perm, text="4. Access & Safety")
+    tab_keys = tab_keys_wrap._inner      # type: ignore[attr-defined]
+    tab_custom = tab_custom_wrap._inner  # type: ignore[attr-defined]
+    tab_ctrl = tab_ctrl_wrap._inner      # type: ignore[attr-defined]
+    tab_perm = tab_perm_wrap._inner      # type: ignore[attr-defined]
+
+    nb.add(tab_keys_wrap, text="1. AI Providers")
+    nb.add(tab_custom_wrap, text="2. Custom API")
+    nb.add(tab_ctrl_wrap, text="3. Speed & Cursor")
+    nb.add(tab_perm_wrap, text="4. Access & Safety")
     if first_run and not current.get("permissions_granted"):
-        nb.select(tab_perm)
+        nb.select(tab_perm_wrap)
 
-    status_var = tk.StringVar(value="")
-    status_lbl = tk.Label(body, textvariable=status_var, fg="#22c55e", bg="#0b0f19", font=("Segoe UI", 9, "bold"), anchor="w")
+    def set_banner(state: str, msg: str) -> None:
+        """Update the prominent connection status card (`testing`, `ok`, `error`, `info`)."""
+        palette = {
+            "testing": ("#0c4a6e", "#38bdf8", "#e0f2fe"),
+            "ok":      ("#052e16", "#22c55e", "#dcfce7"),
+            "error":   ("#450a0a", "#ef4444", "#fee2e2"),
+            "info":    ("#111827", "#38bdf8", "#cbd5e1"),
+        }
+        bg, accent, fg = palette.get(state, palette["info"])
+        status_card.config(bg=bg, highlightbackground=accent)
+        status_dot.config(bg=bg, fg=accent)
+        status_lbl.config(bg=bg, fg=fg)
+        status_var.set(msg)
+
+    custom_inline_var = tk.StringVar(value="")
+    custom_inline_lbl: list[tk.Label] = []
 
     def run_async_test(provider: str, key_fn, url_fn=None, mod_fn=None) -> None:
-        status_lbl.config(fg="#38bdf8")
-        status_var.set(f"Testing {provider} connection...")
+        set_banner("testing", f"Testing {provider.upper()} connection... please wait")
+        if provider == "custom" and custom_inline_lbl:
+            custom_inline_lbl[0].config(fg="#38bdf8")
+            custom_inline_var.set("● Testing Custom API connection...")
 
         def worker():
             ok, msg = test_provider_connection(
@@ -351,12 +454,20 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
                 base_url=url_fn() if url_fn else "",
                 model=mod_fn() if mod_fn else "",
             )
-            col = "#22c55e" if ok else "#ef4444"
-            win.after(0, lambda c=col, m=msg: (status_lbl.config(fg=c), status_var.set(m)))
+            st = "ok" if ok else "error"
+            prefix = "CONNECTED ✓  " if ok else "NOT CONNECTED ✗  "
+
+            def apply():
+                set_banner(st, f"{prefix}{msg}")
+                if provider == "custom" and custom_inline_lbl:
+                    custom_inline_lbl[0].config(fg="#22c55e" if ok else "#ef4444")
+                    custom_inline_var.set(f"{prefix}{msg}")
+
+            win.after(0, apply)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def make_entry(parent_f, label: str, default: str, show: str = "", link: tuple[str, str] | None = None, test_cb=None):
+    def make_entry(parent_f, label: str, default: str, secret: bool = False, link: tuple[str, str] | None = None, test_cb=None):
         hdr = tk.Frame(parent_f, bg="#0b0f19")
         hdr.pack(fill="x", pady=(8, 2))
         tk.Label(hdr, text=label, fg="#e2e8f0", bg="#0b0f19", font=("Segoe UI", 9, "bold")).pack(side="left")
@@ -367,35 +478,47 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
         row = tk.Frame(parent_f, bg="#0b0f19")
         row.pack(fill="x")
         var = tk.StringVar(value=default)
-        tk.Entry(row, textvariable=var, show=show, bg="#1e293b", fg="#f8fafc", insertbackground="#38bdf8", relief="flat", font=("Segoe UI", 10)).pack(
-            side="left", fill="x", expand=True, ipady=5
-        )
+        ent = tk.Entry(row, textvariable=var, show="•" if secret else "", bg="#1e293b", fg="#f8fafc", insertbackground="#38bdf8", relief="flat", font=("Segoe UI", 10))
+        ent.pack(side="left", fill="x", expand=True, ipady=5)
+        if secret:
+            shown = [False]
+
+            def toggle_show():
+                shown[0] = not shown[0]
+                ent.config(show="" if shown[0] else "•")
+                eye_btn.config(text="Hide" if shown[0] else "Show")
+
+            eye_btn = tk.Button(
+                row, text="Show", command=toggle_show, bg="#1e293b", fg="#94a3b8",
+                relief="flat", font=("Segoe UI", 8), padx=8, pady=5, cursor="hand2"
+            )
+            eye_btn.pack(side="left", padx=(4, 0))
         if test_cb:
             tk.Button(
-                row, text="Test", command=test_cb, bg="#1e293b", fg="#38bdf8",
+                row, text="Test Connection", command=test_cb, bg="#2563eb", fg="#ffffff",
                 relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=5, cursor="hand2"
             ).pack(side="left", padx=(6, 0))
         return var
 
-    # --- TAB 1: AI Providers (Gemini, OpenAI, OpenRouter) ---
-    tk.Label(tab_keys, text="Active AI Provider:", fg="#38bdf8", bg="#0b0f19", font=("Segoe UI", 9, "bold")).pack(anchor="w")
+    # --- TAB 1: AI Providers ---
+    tk.Label(tab_keys, text="Active AI Provider (choose which one SkyPilot runs on):", fg="#38bdf8", bg="#0b0f19", font=("Segoe UI", 9, "bold")).pack(anchor="w")
     prov_v = tk.StringVar(value=current.get("active_provider", "gemini"))
     pr_row = tk.Frame(tab_keys, bg="#0b0f19")
-    pr_row.pack(fill="x", pady=(4, 6))
+    pr_row.pack(fill="x", pady=(4, 8))
     for val, lbl in (
         ("gemini", "Google Gemini (Live)"),
         ("openai", "OpenAI (Live)"),
         ("openrouter", "OpenRouter"),
-        ("custom", "Custom API"),
+        ("custom", "Custom API (Tab 2)"),
     ):
         tk.Radiobutton(
             pr_row, text=lbl, variable=prov_v, value=val,
             bg="#0b0f19", fg="#f1f5f9", selectcolor="#1e293b", activebackground="#0b0f19", activeforeground="#38bdf8",
             font=("Segoe UI", 9, "bold"),
-        ).pack(side="left", padx=(0, 10))
+        ).pack(side="left", padx=(0, 12))
 
     gem_key_v = make_entry(
-        tab_keys, "Google Gemini API Key", current.get("gemini_api_key", ""), show="•",
+        tab_keys, "Google Gemini API Key", current.get("gemini_api_key", ""), secret=True,
         link=("Get free key →", "https://aistudio.google.com/apikey"),
         test_cb=lambda: run_async_test("gemini", lambda: gem_key_v.get()),
     )
@@ -408,33 +531,33 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
     ).pack(fill="x", ipady=2)
 
     oai_key_v = make_entry(
-        tab_keys, "OpenAI API Key", current.get("openai_api_key", ""), show="•",
+        tab_keys, "OpenAI API Key", current.get("openai_api_key", ""), secret=True,
         link=("Get OpenAI key →", "https://platform.openai.com/api-keys"),
         test_cb=lambda: run_async_test("openai", lambda: oai_key_v.get()),
     )
     oai_mod_v = make_entry(tab_keys, "OpenAI Model (Realtime)", current.get("openai_model", "openai-realtime:gpt-realtime"))
 
     or_key_v = make_entry(
-        tab_keys, "OpenRouter API Key", current.get("openrouter_api_key", ""), show="•",
+        tab_keys, "OpenRouter API Key", current.get("openrouter_api_key", ""), secret=True,
         link=("Get OpenRouter key →", "https://openrouter.ai/keys"),
         test_cb=lambda: run_async_test("openrouter", lambda: or_key_v.get(), mod_fn=lambda: or_mod_v.get()),
     )
     or_mod_v = make_entry(tab_keys, "OpenRouter Model Name (e.g. anthropic/claude-sonnet-4, openai/gpt-4o)", current.get("openrouter_model", "google/gemini-3.1-flash-lite"))
 
-    # --- TAB 2: Custom OpenAI-Compatible API (Base URL + Model + API Key + Test) ---
+    # --- TAB 2: Custom OpenAI-Compatible API ---
     tk.Label(
         tab_custom,
-        text="Connect ANY custom model (Ollama, LM Studio, vLLM, Groq, DeepSeek, LiteLLM, or private proxy).\nSelect 'Custom API' in Tab 1 to run SkyPilot entirely on this model, or check the box below to use it for clicks.",
-        fg="#94a3b8", bg="#0b0f19", font=("Segoe UI", 8), justify="left",
+        text="Connect ANY custom model (Ollama, LM Studio, vLLM, Groq, DeepSeek, LiteLLM, or private OpenAI-compatible server).\nClick 'Test Custom API' below to verify it connects, then click 'Use Custom API & Save'!",
+        fg="#94a3b8", bg="#0b0f19", font=("Segoe UI", 9), justify="left", wraplength=680,
     ).pack(anchor="w", pady=(0, 6))
 
     c_url_v = make_entry(tab_custom, "Custom Base URL (ends with /v1)", current.get("custom_base_url", "https://api.openai.com/v1"))
     c_mod_v = make_entry(tab_custom, "Custom Model Name", current.get("custom_model", ""))
-    c_key_v = make_entry(tab_custom, "Custom API Key (leave blank for local Ollama / LM Studio)", current.get("custom_api_key", ""), show="•")
+    c_key_v = make_entry(tab_custom, "Custom API Key (leave blank for local Ollama / LM Studio)", current.get("custom_api_key", ""), secret=True)
 
     c_ground_v = tk.BooleanVar(value=bool(current.get("use_custom_grounder", False)))
     tk.Checkbutton(
-        tab_custom, text="Also use this Custom Model as visual UI grounder when running Gemini Live",
+        tab_custom, text="Also use this Custom Model for visual UI clicking when running Gemini Live",
         variable=c_ground_v, bg="#0b0f19", fg="#38bdf8", selectcolor="#1e293b",
         activebackground="#0b0f19", activeforeground="#38bdf8", font=("Segoe UI", 9),
     ).pack(anchor="w", pady=(10, 4))
@@ -446,17 +569,34 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
         activebackground="#0b0f19", activeforeground="#cbd5e1", font=("Segoe UI", 8),
     ).pack(anchor="w", pady=(2, 10))
 
+    c_btn_row = tk.Frame(tab_custom, bg="#0b0f19")
+    c_btn_row.pack(fill="x", pady=(6, 4))
     tk.Button(
-        tab_custom,
+        c_btn_row,
         text="Test Custom API (Base URL + Model + Key)",
         command=lambda: run_async_test("custom", lambda: c_key_v.get(), url_fn=lambda: c_url_v.get(), mod_fn=lambda: c_mod_v.get()),
         bg="#2563eb", fg="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=14, pady=7, cursor="hand2",
-    ).pack(anchor="w", pady=(6, 0))
+    ).pack(side="left")
+
+    def activate_custom_and_save() -> None:
+        prov_v.set("custom")
+        do_save()
+
+    tk.Button(
+        c_btn_row,
+        text="Use Custom API & Save",
+        command=activate_custom_and_save,
+        bg="#16a34a", fg="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=14, pady=7, cursor="hand2",
+    ).pack(side="left", padx=(10, 0))
+
+    c_res_lbl = tk.Label(tab_custom, textvariable=custom_inline_var, fg="#22c55e", bg="#0b0f19", font=("Segoe UI", 9, "bold"), wraplength=680, justify="left")
+    c_res_lbl.pack(anchor="w", pady=(8, 0))
+    custom_inline_lbl.append(c_res_lbl)
 
     # --- TAB 3: Speed, Cursor Sharing & Assistant Name ---
     app_name_v = make_entry(tab_ctrl, "Assistant Name", current.get("app_name", "SkyPilot"))
 
-    tk.Label(tab_ctrl, text="Cursor & Typing Speed (also switchable live from the floating HUD):", fg="#e2e8f0", bg="#0b0f19", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(14, 4))
+    tk.Label(tab_ctrl, text="Cursor & Typing Speed (auto-saved whenever you switch on HUD or here):", fg="#e2e8f0", bg="#0b0f19", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(14, 4))
     speed_v = tk.StringVar(value=current.get("mouse_speed", "normal"))
     sp_row = tk.Frame(tab_ctrl, bg="#0b0f19")
     sp_row.pack(fill="x")
@@ -470,21 +610,21 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
     tk.Label(tab_ctrl, text="Cooperative Cursor Mode (Use your mouse while SkyPilot works):", fg="#e2e8f0", bg="#0b0f19", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(16, 4))
     cursor_v = tk.StringVar(value=current.get("cursor_mode", "shared"))
     for val, desc in (
-        ("shared", "Shared Cursor (Recommended) — SkyPilot clicks/scrolls with a glowing ring & instantly returns your cursor so you keep working freely!"),
+        ("shared", "Shared Cursor (Recommended) — SkyPilot flashes a glowing ring, clicks/scrolls, and immediately returns your mouse so you keep working freely!"),
         ("follow", "Visible Glide — Watch your cursor glide smoothly to every target; immediately pauses & yields control whenever you move your mouse."),
     ):
         tk.Radiobutton(
-            tab_ctrl, text=desc, variable=cursor_v, value=val, wraplength=540, justify="left",
+            tab_ctrl, text=desc, variable=cursor_v, value=val, wraplength=660, justify="left",
             bg="#0b0f19", fg="#cbd5e1", selectcolor="#1e293b", activebackground="#0b0f19", activeforeground="#38bdf8",
-            font=("Segoe UI", 8),
-        ).pack(anchor="w", pady=4)
+            font=("Segoe UI", 9),
+        ).pack(anchor="w", pady=5)
 
-    # --- TAB 4: Access & Safety Permissions (Non-Technical User Consent) ---
+    # --- TAB 4: Access & Safety Permissions ---
     tk.Label(
         tab_perm,
         text="Review and grant access permissions for SkyPilot on Windows.\nYou stay in complete control and can change these anytime in Settings.",
         fg="#cbd5e1", bg="#0b0f19", font=("Segoe UI", 9), justify="left",
-    ).pack(anchor="w", pady=(0, 10))
+    ).pack(anchor="w", pady=(0, 8))
 
     p_screen_v = tk.BooleanVar(value=bool(current.get("perm_screen", True)))
     p_mic_v = tk.BooleanVar(value=bool(current.get("perm_mic", True)))
@@ -516,8 +656,6 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
     perm_card(p_files_v, "Allow Safe Folder Organizer (with Undo)", "Organizes Downloads/Desktop into subfolders; never deletes files.", "Undoable")
     perm_card(safe_v, "Sensitive Action Safety Confirmation Gate", "Asks Allow / Deny before payments, deletes, logins, sending, or Alt+F4.", "Recommended")
 
-    status_lbl.pack(fill="x", pady=(8, 4))
-
     def collect() -> dict:
         return {
             "app_name": app_name_v.get().strip() or "SkyPilot",
@@ -547,23 +685,33 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
     def do_save() -> None:
         data = collect()
         if not has_valid_key(data):
-            status_lbl.config(fg="#ef4444")
-            status_var.set(f"Please configure credentials for '{data['active_provider']}' before saving.")
-            nb.select(tab_custom if data["active_provider"] == "custom" else tab_keys)
+            set_banner("error", f"Missing credentials for active provider '{data['active_provider']}'. Please enter your API key (or Base URL + Model) first.")
+            nb.select(tab_custom_wrap if data["active_provider"] == "custom" else tab_keys_wrap)
             return
         save_settings(data)
         apply_settings_to_env(data)
         result_box[0] = data
         if on_saved:
             on_saved(data)
-        win.destroy()
+        set_banner("ok", "SAVED ✓  Settings saved and applied live!")
+        win.after(350, win.destroy)
 
-    bar = tk.Frame(body, bg="#0b0f19")
-    bar.pack(fill="x", pady=(6, 0))
-    btn_cfg = dict(relief="flat", font=("Segoe UI", 9, "bold"), padx=14, pady=6, cursor="hand2")
-    tk.Button(bar, text="Grant Access, Save & Start", command=do_save, bg="#16a34a", fg="#ffffff", **btn_cfg).pack(side="right")
+    btn_cfg = dict(relief="flat", font=("Segoe UI", 9, "bold"), padx=16, pady=7, cursor="hand2")
+    tk.Button(
+        btn_bar,
+        text="Test Active Provider",
+        command=lambda: (
+            run_async_test("gemini", lambda: gem_key_v.get()) if prov_v.get() == "gemini" else
+            run_async_test("openai", lambda: oai_key_v.get()) if prov_v.get() == "openai" else
+            run_async_test("openrouter", lambda: or_key_v.get(), mod_fn=lambda: or_mod_v.get()) if prov_v.get() == "openrouter" else
+            run_async_test("custom", lambda: c_key_v.get(), url_fn=lambda: c_url_v.get(), mod_fn=lambda: c_mod_v.get())
+        ),
+        bg="#1e293b", fg="#38bdf8", **btn_cfg,
+    ).pack(side="left")
+
+    tk.Button(btn_bar, text="Save & Apply Settings", command=do_save, bg="#16a34a", fg="#ffffff", **btn_cfg).pack(side="right")
     if not standalone:
-        tk.Button(bar, text="Cancel", command=win.destroy, bg="#374151", fg="#f8fafc", **btn_cfg).pack(side="right", padx=(0, 8))
+        tk.Button(btn_bar, text="Cancel", command=win.destroy, bg="#374151", fg="#f8fafc", **btn_cfg).pack(side="right", padx=(0, 8))
 
     win.lift()
     win.focus_force()
