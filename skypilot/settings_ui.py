@@ -366,20 +366,6 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
         fg="#94a3b8", bg="#0b0f19", font=("Segoe UI", 8), anchor="w", justify="left", wraplength=660,
     ).pack(anchor="w", pady=(2, 0))
 
-    is_max = [False]
-    max_btn_var = tk.StringVar(value="Full Screen")
-
-    def toggle_maximize() -> None:
-        is_max[0] = not is_max[0]
-        try:
-            win.state("zoomed" if is_max[0] else "normal")
-        except Exception:
-            if is_max[0]:
-                win.geometry(f"{sw}x{sh - 40}+0+0")
-            else:
-                win.geometry(f"{w}x{h}+{max(20, (sw - w)//2)}+{max(20, (sh - h)//2)}")
-        max_btn_var.set("Restore Size" if is_max[0] else "Full Screen")
-
     hdr_btns = tk.Frame(hdr_row, bg="#0b0f19")
     hdr_btns.pack(side="right", anchor="n")
 
@@ -430,12 +416,7 @@ def open_settings_dialog(parent: tk.Misc | None = None, on_saved=None, first_run
         hdr_btns, textvariable=upd_btn_var, command=on_update_click,
         bg="#1e293b", fg="#22c55e", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=5, cursor="hand2",
     )
-    upd_btn.pack(side="left", padx=(0, 6))
-
-    tk.Button(
-        hdr_btns, textvariable=max_btn_var, command=toggle_maximize,
-        bg="#1e293b", fg="#38bdf8", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=5, cursor="hand2",
-    ).pack(side="left")
+    upd_btn.pack(side="left")
 
     # --- 2. PINNED FOOTER (Bottom — packed BEFORE notebook so NEVER clipped!) ---
     footer = tk.Frame(body, bg="#0b0f19")

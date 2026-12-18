@@ -10,17 +10,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from typing import Any
 
 REPO_OWNER = "furqan803"
 REPO_NAME = "SkyPilot"
 BRANCH = "main"
-GITHUB_COMMIT_API = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/commits/{BRANCH}"
+GITHUB_ATOM_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/commits/{BRANCH}.atom"
+GITHUB_REPO_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}.git"
 GITHUB_ZIP_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/archive/refs/heads/{BRANCH}.zip"
 
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -66,31 +69,71 @@ def get_local_commit(repo_dir: str = REPO_DIR) -> str:
     return ""
 
 
+def _fetch_latest_from_atom() -> tuple[str, str, str]:
+    """Read latest commit SHA, title, and date from GitHub's public Atom feed (no API rate limit!)."""
+    req = urllib.request.Request(
+        GITHUB_ATOM_URL,
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SkyPilot/1.2"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        xml_bytes = resp.read()
+    root = ET.fromstring(xml_bytes)
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    entry = root.find("a:entry", ns)
+    if entry is None:
+        raise RuntimeError("No commits found in feed")
+    entry_id = (entry.findtext("a:id", default="", namespaces=ns) or "").strip()
+    m = re.search(r"([0-9a-f]{40})", entry_id, re.IGNORECASE)
+    sha = m.group(1) if m else entry_id.split("/")[-1]
+    title = (entry.findtext("a:title", default="", namespaces=ns) or "").strip().splitlines()[0]
+    date = (entry.findtext("a:updated", default="", namespaces=ns) or "")[:10]
+    return sha, title, date
+
+
+def _fetch_latest_from_git() -> tuple[str, str, str]:
+    """Fallback: query remote HEAD via `git ls-remote` (no API rate limit)."""
+    r = subprocess.run(
+        ["git", "ls-remote", GITHUB_REPO_URL, f"refs/heads/{BRANCH}"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if r.returncode == 0 and r.stdout.strip():
+        sha = r.stdout.strip().split()[0]
+        return sha, "Latest update on GitHub", ""
+    raise RuntimeError(r.stderr.strip() or "git ls-remote failed")
+
+
 def check_for_updates(repo_dir: str = REPO_DIR) -> dict[str, Any]:
-    """Query GitHub for the latest commit on `main` and compare with local install."""
+    """Check GitHub for the latest commit on `main` without hitting GitHub REST API rate limits."""
     local_sha = get_local_commit(repo_dir)
-    try:
-        req = urllib.request.Request(
-            GITHUB_COMMIT_API,
-            headers={"User-Agent": "SkyPilot-Updater/1.2", "Accept": "application/vnd.github+json"},
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        remote_sha = str(data.get("sha") or "").strip()
-        commit_msg = str((data.get("commit") or {}).get("message") or "").splitlines()[0]
-        commit_date = str(((data.get("commit") or {}).get("committer") or {}).get("date") or "")[:10]
-        up_to_date = bool(local_sha and remote_sha and local_sha.lower() == remote_sha.lower())
-        return {
-            "ok": True,
-            "up_to_date": up_to_date,
-            "local_sha": local_sha[:7] if local_sha else "zip",
-            "remote_sha": remote_sha[:7],
-            "full_remote_sha": remote_sha,
-            "message": commit_msg[:90],
-            "date": commit_date,
-        }
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)[:110]}
+    remote_sha = ""
+    commit_msg = ""
+    commit_date = ""
+    last_err = ""
+
+    for fetcher in (_fetch_latest_from_atom, _fetch_latest_from_git):
+        try:
+            remote_sha, commit_msg, commit_date = fetcher()
+            if remote_sha:
+                break
+        except Exception as exc:
+            last_err = str(exc)[:110]
+
+    if not remote_sha:
+        return {"ok": False, "error": last_err or "Unable to reach GitHub"}
+
+    up_to_date = bool(local_sha and remote_sha and local_sha.lower() == remote_sha.lower())
+    return {
+        "ok": True,
+        "up_to_date": up_to_date,
+        "local_sha": local_sha[:7] if local_sha else "zip",
+        "remote_sha": remote_sha[:7],
+        "full_remote_sha": remote_sha,
+        "message": commit_msg[:90],
+        "date": commit_date,
+    }
 
 
 def apply_update(repo_dir: str = REPO_DIR) -> dict[str, Any]:
